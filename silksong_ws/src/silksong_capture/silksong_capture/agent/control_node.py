@@ -15,7 +15,12 @@ KEY_CODES = {
     "jump": 0x5A,
     "attack": 0x58,
     "dash": 0x43,
-    "heal": 0x44,
+    "heal": 0x41,
+    "clawline": 0x53,
+    "needolin": 0x44,
+    "skill": 0x46,
+    "challenge": 0x56,
+    "quick_map": 0x09,
     "interact": 0x45,
     "escape": 0x1B,
 }
@@ -72,7 +77,7 @@ class GameControl(Node):
 
         self.get_logger().info(
             "Control preparado "
-            "Teclas defecto: flechas, Z, X, C, D y E"
+            "Teclas por defecto: flechas, Z, X, C, A, S, D, F, V y Tab"
         )
 
     def press_key(self, key_name, hold_seconds=0.08):

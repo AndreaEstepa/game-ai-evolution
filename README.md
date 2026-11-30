@@ -29,7 +29,7 @@ Each individual represents the weights of a candidate fixed-topology neural poli
 
 ## What exists today
 
-The ROS 2 package `silksong_capture` captures a region of a monitor and processes it with OpenCV. It publishes a monochrome image to `/vision/red_mask` (`sensor_msgs/msg/Image`) and JSON detections to `/vision/detections` (`std_msgs/msg/String`). The JSON contains Hornet's position, orientation and confidence, plus flower positions and confidence scores.
+The ROS 2 package `silksong_capture` captures a region of a monitor and processes it with OpenCV. It publishes the color image to `/vision/screen`, a monochrome image to `/vision/red_mask` (`sensor_msgs/msg/Image`), and JSON detections to `/vision/detections` (`std_msgs/msg/String`). The JSON contains Hornet's position, orientation and confidence, plus flower positions and confidence scores.
 
 The `scripts/` scripts test capture and visualize processing without ROS 2. The `evolutionary_agent` node subscribes to `/vision/detections` and publishes abstract button choices to `/agent/action`; `/agent/start_episode` starts an evaluation and `/agent/fitness` supplies its score. It does not send game inputs or determine episode fitness automatically.
 
@@ -131,7 +131,17 @@ ros2 topic list
 ros2 run rqt_image_view rqt_image_view
 ```
 
-In `rqt_image_view`, select `/vision/red_mask`.
+If `rqt_image_view` is installed, select `/vision/red_mask` in its window. Native Windows Pixi environments may not provide that package; use the viewer included in this workspace instead:
+
+```bat
+ros2 run silksong_capture image_viewer
+```
+
+It displays `/vision/red_mask` by default. To display the color capture, use:
+
+```bat
+ros2 run silksong_capture image_viewer --ros-args -p image_topic:=/vision/screen
+```
 
 ## Upcoming agent components
 

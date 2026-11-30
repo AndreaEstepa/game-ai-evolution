@@ -213,6 +213,7 @@ class ScreenPublisher(Node):
         self.vision_config = config["vision"]
 
         self.publisher_ = self.create_publisher(Image, "/vision/red_mask", 10)
+        self.binary_publisher = self.create_publisher(Image, "/vision/binary", 10)
         self.screen_publisher = self.create_publisher(Image, "/vision/screen", 10)
         self.detections_publisher_ = self.create_publisher(String, "/vision/detections", 10)
         self.bridge = CvBridge()
@@ -315,6 +316,11 @@ class ScreenPublisher(Node):
 
         binary, edges, gray = process_image(frame, self.vision_config)
         processed = reduce_resolution(frame, self.vision_config)
+
+        binary_msg = self.bridge.cv2_to_imgmsg(binary, encoding="mono8")
+        binary_msg.header.stamp = self.get_clock().now().to_msg()
+        binary_msg.header.frame_id = "screen_binary"
+        self.binary_publisher.publish(binary_msg)
 
         red_mask = np.zeros_like(gray)
         if self.vision_config["red_detection"]["enabled"]:
