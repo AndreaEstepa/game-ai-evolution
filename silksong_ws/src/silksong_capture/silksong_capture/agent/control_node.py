@@ -23,6 +23,7 @@ KEY_CODES = {
     "quick_map": 0x09,
     "interact": 0x45,
     "escape": 0x1B,
+    "f8": 0x77,
 }
 
 

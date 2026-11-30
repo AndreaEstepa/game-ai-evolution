@@ -239,13 +239,22 @@ ros2 run silksong_capture episode_manager
 ros2 run silksong_capture game_control
 ```
 
-El reinicio automático a una pantalla jugable no se puede inferir de forma segura
-desde el código. Puedes configurar el nodo `game_control` con las teclas necesarias
-mediante el parámetro `reset_keys`, por ejemplo:
+Para reiniciar cada episodio en el mismo punto, instala
+[DebugMod para Silksong](https://thunderstore.io/c/hollow-knight-silksong/p/hk_speedrunning/DebugMod/).
+Se recomienda instalarlo con [Cogfly](https://ambershadow.dev/cogfly/download).
+En el juego, crea un *savestate* en el punto inicial que quieres repetir y asigna
+la función de cargar ese estado a `F8` desde el menú de teclas de DebugMod (abre
+su interfaz con `F2`). El supervisor enviará `F8` al terminar cada episodio.
+
+Ejecuta `game_control` con `reset_keys` configurado en `f8`:
 
 ```bat
-ros2 run silksong_capture game_control --ros-args -p reset_keys:=[escape]
+ros2 run silksong_capture game_control --ros-args -p reset_keys:=[f8]
 ```
+
+Importante: cargar un *savestate* de DebugMod sobrescribe el archivo de guardado
+del juego y no tiene deshacer. Haz una copia de seguridad del guardado antes de
+usarlo. `F8` solo funcionará si está asignado a cargar el estado en DebugMod.
 
 ## Package ROS 2
 
