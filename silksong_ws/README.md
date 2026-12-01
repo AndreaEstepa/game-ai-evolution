@@ -117,6 +117,7 @@ Este es el punto clave del proyecto. La clase `ScreenPublisher(Node)` se encarga
 - inicializar el nodo ROS con nombre `screen_publisher`
 - cargar configuración desde [src/silksong_capture/config/config.json](src/silksong_capture/config/config.json)
 - crear un publicador del tipo `sensor_msgs/Image` sobre el topic `/vision/red_mask`
+- publicar la umbralizacion binaria en `/vision/binary` para alimentar al agente
 - usar un temporizador para ejecutar la captura y publicación a una frecuencia definida por `fps_limit`
 - capturar la región definida con `MSS`
 - transformar la imagen a BGR
@@ -135,12 +136,9 @@ MSS captura region
 OpenCV BGR conversion
    ↓
 detect_red() + process_image()
-   ↓
-bitwise_or(mask, edges)
-   ↓
-CvBridge -> sensor_msgs/Image mono8
-   ↓
-/vision/red_mask + /vision/detections
+   ├── binary -> CvBridge -> /vision/binary (entrada del agente)
+   ├── bitwise_or(mask, edges) -> /vision/red_mask
+   └── detecciones -> /vision/detections
 ```
 
 ### [src/silksong_capture/silksong_capture/image_processor.py](src/silksong_capture/silksong_capture/image_processor.py)
@@ -162,29 +160,30 @@ from .image_processor import process_image, detect_red
 
 El publicador de visión también envía `/vision/detections` como `std_msgs/msg/String`.
 El contenido JSON incluye la posición y orientación detectadas de Hornet y una lista
-de flores con sus posiciones y puntuaciones. El topic `/vision/red_mask` sigue
-publicando la máscara como `sensor_msgs/msg/Image`.
+de flores con sus posiciones y puntuaciones. Los topics `/vision/red_mask` y
+`/vision/binary` publican respectivamente la máscara de bordes/rojo y la imagen
+binaria como `sensor_msgs/msg/Image`.
 
-El nuevo ejecutable `evolutionary_agent` se suscribe a `/vision/detections` y
-publica acciones abstractas en `/agent/action` (`std_msgs/msg/String`). La
-observación fija de 10 valores normaliza la posición y orientación de Hornet y
-la posición/confianza de la flor más cercana. La política inicial es una MLP
-10-16-8 con activación `tanh` y elige una acción discreta: `neutral`, `left`,
-`right`, `jump`, `left_jump`, `right_jump`, `attack` o `dash`.
+El ejecutable `evolutionary_agent` combina `/vision/detections` con la máscara
+binaria de `/vision/binary` y publica acciones abstractas en `/agent/action`
+(`std_msgs/msg/String`). La observación incluye 10 valores de detección y una
+versión reducida de la máscara de 32x18 valores normalizados. Así la política
+recibe contexto visual sin tener que aprender directamente de los 57.600 píxeles
+de la imagen completa. Con los parámetros por defecto, la MLP recibe 586 valores
+y elige entre acciones de movimiento, salto, ataque, impulso, curación, Clawline,
+Needolin, habilidad/herramienta, desafío y mapa.
 
 El baseline usa una población de 50 individuos, torneo de 3, 2 élites, cruce
 uniforme y mutación gaussiana. Cada individuo debe evaluarse en un episodio:
 
 1. Reinicia manualmente el juego en el mismo estado inicial.
 2. Inicia el episodio enviando `true` a `/agent/start_episode` (`std_msgs/msg/Bool`).
-3. Un adaptador de controles debe consumir `/agent/action` para convertir los
-   nombres de botones en entradas del juego. Ese adaptador todavía no está
-   implementado.
+3. El nodo `game_control` consume `/agent/action` y convierte los nombres de
+   botones en entradas del teclado en Windows.
 4. Al terminar el episodio, envía su puntuación a `/agent/fitness`
    (`std_msgs/msg/Float32`). El nodo la registra y selecciona el siguiente
    individuo. La puntuación y el momento de terminar cada episodio son manuales;
-   la fórmula de *fitness*, el reinicio automático y el control del juego están
-   pendientes.
+   el reinicio automático sigue pendiente.
 
 El historial se guarda en `evolution_scores.csv` y la mejor política en
 `best_policy.json`, relativos al directorio desde el que se ejecuta el nodo.
@@ -218,9 +217,13 @@ El nodo `game_control` convierte `/agent/action` en teclas de Windows:
 - arriba/abajo: flechas verticales;
 - salto: `Z`;
 - ataque: `X`;
-- dash: `C`;
-- curar: `D`;
-- interacción: `E`.
+- esprintar/impulso: `C`;
+- atar/curarse: `A`;
+- Arpón (Clawline): `S`;
+- Needolin: `D`;
+- habilidad/herramienta: `F`;
+- desafiar: `V`;
+- mapa rápido: `Tab`.
 
 El nodo `episode_manager` inicia episodios de 60 segundos y termina uno
 cuando detecta varios fotogramas casi negros seguidos. Esta detección representa
@@ -236,13 +239,22 @@ ros2 run silksong_capture episode_manager
 ros2 run silksong_capture game_control
 ```
 
-El reinicio automático a una pantalla jugable no se puede inferir de forma segura
-desde el código. Puedes configurar el nodo `game_control` con las teclas necesarias
-mediante el parámetro `reset_keys`, por ejemplo:
+Para reiniciar cada episodio en el mismo punto, instala
+[DebugMod para Silksong](https://thunderstore.io/c/hollow-knight-silksong/p/hk_speedrunning/DebugMod/).
+Se recomienda instalarlo con [Cogfly](https://ambershadow.dev/cogfly/download).
+En el juego, crea un *savestate* en el punto inicial que quieres repetir y asigna
+la función de cargar ese estado a `F8` desde el menú de teclas de DebugMod (abre
+su interfaz con `F2`). El supervisor enviará `F8` al terminar cada episodio.
+
+Ejecuta `game_control` con `reset_keys` configurado en `f8`:
 
 ```bat
-ros2 run silksong_capture game_control --ros-args -p reset_keys:=[escape]
+ros2 run silksong_capture game_control --ros-args -p reset_keys:=[f8]
 ```
+
+Importante: cargar un *savestate* de DebugMod sobrescribe el archivo de guardado
+del juego y no tiene deshacer. Haz una copia de seguridad del guardado antes de
+usarlo. `F8` solo funcionará si está asignado a cargar el estado en DebugMod.
 
 ## Package ROS 2
 
@@ -341,21 +353,38 @@ Esto empezará a capturar la región configurada, procesar la imagen y publicar 
 /vision/detections
 ```
 
-### 4) Ver la imagen publicada con `rqt_image_view`
+### 4) Ver la imagen publicada
 
-Para visualizar la imagen publicada por el topic, se abre otra terminal y se ejecuta:
+En sistemas donde está instalado `rqt_image_view`, abre otra terminal y ejecuta:
 
 ```bash
 source /opt/ros/<distro>/setup.bash
 ros2 run rqt_image_view rqt_image_view
 ```
 
-Entonces, en la interfaz de `rqt_image_view`:
+En `rqt_image_view`, selecciona `/vision/red_mask` para ver la máscara de
+bordes/rojo o `/vision/binary` para ver la imagen binaria que recibe el agente.
 
-- selecciona el topic `/vision/red_mask`
-- se mostrará la imagen procesada publicada por el nodo `screen_publisher`
+En el entorno nativo de Windows con Pixi, el paquete `rqt_image_view` puede no estar disponible. Este workspace incluye un visor OpenCV que muestra el mismo topic:
 
-Esto permite comprobar visualmente que la captura, la binarización y la detección de rojo están funcionando correctamente en tiempo real.
+```bat
+ros2 run silksong_capture image_viewer
+```
+
+El visor muestra `/vision/red_mask` por defecto. Para inspeccionar la entrada
+binaria del agente:
+
+```bat
+ros2 run silksong_capture image_viewer --ros-args -p image_topic:=/vision/binary
+```
+
+Para mostrar la captura en color:
+
+```bat
+ros2 run silksong_capture image_viewer --ros-args -p image_topic:=/vision/screen
+```
+
+Esto permite comprobar visualmente la captura y el procesamiento en tiempo real.
 
 ## Resumen
 

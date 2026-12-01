@@ -2,12 +2,22 @@ import csv
 import json
 import math
 from pathlib import Path
+
+import numpy as np
+from cv_bridge import CvBridge, CvBridgeError
 import rclpy
 from rclpy.node import Node
+from sensor_msgs.msg import Image
 from std_msgs.msg import Bool, Float32, String
 from .evolution import GeneticAlgorithm
 from .network import ACTION_BUTTONS, MLPPolicy
-from .observations import encode_detections
+from .observations import (
+    BINARY_INPUT_HEIGHT,
+    BINARY_INPUT_WIDTH,
+    OBSERVATION_SIZE,
+    encode_binary_image,
+    encode_detections,
+)
 
 
 class EvolutionaryAgent(Node):
@@ -22,6 +32,8 @@ class EvolutionaryAgent(Node):
 
         self.declare_parameter("image_width", 320)
         self.declare_parameter("image_height", 180)
+        self.declare_parameter("binary_input_width", BINARY_INPUT_WIDTH)
+        self.declare_parameter("binary_input_height", BINARY_INPUT_HEIGHT)
         self.declare_parameter("hidden_size", 16)
         self.declare_parameter("population_size", 50)
         self.declare_parameter("elite_count", 2)
@@ -34,7 +46,14 @@ class EvolutionaryAgent(Node):
 
         self.image_width = int(self.get_parameter("image_width").value)
         self.image_height = int(self.get_parameter("image_height").value)
-        self.policy = MLPPolicy(hidden_size=int(self.get_parameter("hidden_size").value))
+        self.binary_input_width = int(self.get_parameter("binary_input_width").value)
+        self.binary_input_height = int(self.get_parameter("binary_input_height").value)
+        if self.binary_input_width <= 0 or self.binary_input_height <= 0:
+            raise ValueError("binary_input_width y binary_input_height deben ser mayores que 0")
+        self.policy = MLPPolicy(
+            input_size=OBSERVATION_SIZE + self.binary_input_width * self.binary_input_height,
+            hidden_size=int(self.get_parameter("hidden_size").value),
+        )
         self.evolution = GeneticAlgorithm(
             gene_count=self.policy.parameter_count,
             population_size=int(self.get_parameter("population_size").value),
@@ -48,8 +67,17 @@ class EvolutionaryAgent(Node):
         self.best_policy_path = Path(str(self.get_parameter("best_policy_path").value))
         self.episode_active = False
         self.invalid_message_reported = False
+        self.binary_image_observation = None
+        self.binary_image_missing_reported = False
+        self.bridge = CvBridge()
 
         self.action_publisher = self.create_publisher(String, "/agent/action", 10)
+        self.binary_image_subscription = self.create_subscription(
+            Image,
+            "/vision/binary",
+            self.on_binary_image,
+            1,
+        )
         self.detections_subscription = self.create_subscription(
             String,
             "/vision/detections",
@@ -69,10 +97,21 @@ class EvolutionaryAgent(Node):
             10,
         )
         self.get_logger().info(
-            "Listo: /vision/detections -> MLP -> /agent/action. "
+            "Listo: /vision/binary + /vision/detections -> MLP -> /agent/action. "
             "Usa /agent/start_episode para iniciar y /agent/fitness al terminar "
             "cada episodio."
         )
+
+    def on_binary_image(self, message):
+        try:
+            image = self.bridge.imgmsg_to_cv2(message, desired_encoding="mono8")
+            self.binary_image_observation = encode_binary_image(
+                image,
+                width=self.binary_input_width,
+                height=self.binary_input_height,
+            )
+        except (CvBridgeError, ValueError) as error:
+            self.get_logger().error(f"Imagen binaria ignorada: {error}")
 
     def on_start_episode(self, message):
         """
@@ -98,8 +137,16 @@ class EvolutionaryAgent(Node):
         if not self.episode_active:
             return
 
+        if self.binary_image_observation is None:
+            if not self.binary_image_missing_reported:
+                self.get_logger().warning(
+                    "Esperando la primera imagen de /vision/binary; accion ignorada."
+                )
+                self.binary_image_missing_reported = True
+            return
+
         try:
-            observation = encode_detections(
+            detection_observation = encode_detections(
                 message.data,
                 image_width=self.image_width,
                 image_height=self.image_height,
@@ -111,6 +158,10 @@ class EvolutionaryAgent(Node):
             return
 
         self.invalid_message_reported = False
+        self.binary_image_missing_reported = False
+        observation = np.concatenate(
+            (detection_observation, self.binary_image_observation)
+        )
         action = self.policy.choose_action(self.evolution.current_genome, observation,)
 
         output = String()

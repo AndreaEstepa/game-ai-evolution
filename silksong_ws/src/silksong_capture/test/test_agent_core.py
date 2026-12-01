@@ -4,8 +4,14 @@ import unittest
 import numpy as np
 
 from silksong_capture.agent.evolution import GeneticAlgorithm
-from silksong_capture.agent.network import MLPPolicy
-from silksong_capture.agent.observations import OBSERVATION_SIZE, encode_detections
+from silksong_capture.agent.network import ACTION_BUTTONS, MLPPolicy
+from silksong_capture.agent.observations import (
+    BINARY_INPUT_HEIGHT,
+    BINARY_INPUT_WIDTH,
+    OBSERVATION_SIZE,
+    encode_binary_image,
+    encode_detections,
+)
 from silksong_capture.agent.episode_core import (
     is_black_frame,
     success_fitness,
@@ -50,6 +56,25 @@ class ObservationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             encode_detections('{"hornet": [], "flowers":[]}')
 
+    def test_encodes_binary_image_as_small_normalized_observation(self):
+        image = np.zeros((180, 320), dtype=np.uint8)
+        image[:90, :160] = 255
+
+        observation = encode_binary_image(image)
+
+        self.assertEqual(
+            observation.shape,
+            (BINARY_INPUT_WIDTH * BINARY_INPUT_HEIGHT,),
+        )
+        grid = observation.reshape(BINARY_INPUT_HEIGHT, BINARY_INPUT_WIDTH)
+        self.assertTrue(np.all(grid[:9, :16] == 1.0))
+        self.assertTrue(np.all(grid[:9, 16:] == 0.0))
+        self.assertTrue(np.all(grid[9:, :] == 0.0))
+
+    def test_rejects_empty_binary_image(self):
+        with self.assertRaises(ValueError):
+            encode_binary_image(np.zeros((0, 0), dtype=np.uint8))
+
 
 class NetworkTests(unittest.TestCase):
     def test_network_has_fixed_output_shape(self):
@@ -64,6 +89,14 @@ class NetworkTests(unittest.TestCase):
             np.zeros(policy.parameter_count),
             np.zeros(policy.input_size),
         ), "neutral")
+
+    def test_actions_include_the_default_game_controls(self):
+        self.assertEqual(ACTION_BUTTONS["heal"], ["heal"])
+        self.assertEqual(ACTION_BUTTONS["clawline"], ["clawline"])
+        self.assertEqual(ACTION_BUTTONS["needolin"], ["needolin"])
+        self.assertEqual(ACTION_BUTTONS["skill"], ["skill"])
+        self.assertEqual(ACTION_BUTTONS["challenge"], ["challenge"])
+        self.assertEqual(ACTION_BUTTONS["quick_map"], ["quick_map"])
 
 
 class EvolutionTests(unittest.TestCase):

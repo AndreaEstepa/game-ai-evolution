@@ -1,10 +1,13 @@
 import json
 import math
 
+import cv2
 import numpy as np
 
 
 OBSERVATION_SIZE = 10
+BINARY_INPUT_WIDTH = 32
+BINARY_INPUT_HEIGHT = 18
 
 
 def _number(value, name):
@@ -37,6 +40,27 @@ def _center(detection, name):
 def _score(detection, name):
     score = _number(detection.get("score", 0.0), f"{name}.score")
     return float(np.clip(score, 0.0, 1.0))
+
+
+def encode_binary_image(image, width=BINARY_INPUT_WIDTH, height=BINARY_INPUT_HEIGHT):
+    """
+    Reduce una mascara mono8 a valores de ocupacion normalizados para la politica.
+    """
+    image = np.asarray(image)
+    if image.ndim != 2 or image.size == 0:
+        raise ValueError("La imagen binaria debe ser una matriz mono8 no vacia")
+
+    width = _number(width, "binary_input_width")
+    height = _number(height, "binary_input_height")
+    if width <= 0 or height <= 0 or not width.is_integer() or not height.is_integer():
+        raise ValueError("binary_input_width y binary_input_height deben ser enteros positivos")
+
+    resized = cv2.resize(
+        image,
+        (int(width), int(height)),
+        interpolation=cv2.INTER_AREA,
+    )
+    return resized.astype(np.float32).reshape(-1) / 255.0
 
 
 def encode_detections(payload, image_width=320, image_height=180):
