@@ -53,7 +53,7 @@ state, and needed configurations to make everything work.
 ## Building and Running the Environment
 
 1. Create a `.steamuid` file with your Steam user ID inside (just the number).
-2. Run `chmod u+x configure && ./configure` to configure the environment.
+2. Run `sh ./configure [USE_WINE=1]` to configure the environment.
 3. Start Cogfly and import the profile found in `resources/cogfly/profile.r2z`.
 4. In the modloader, start Silksong from the imported profile.
 5. Once in the game, select the second profile and wait for it to start.
