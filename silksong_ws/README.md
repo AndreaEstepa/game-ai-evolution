@@ -170,20 +170,21 @@ binaria de `/vision/binary` y publica acciones abstractas en `/agent/action`
 versión reducida de la máscara de 32x18 valores normalizados. Así la política
 recibe contexto visual sin tener que aprender directamente de los 57.600 píxeles
 de la imagen completa. Con los parámetros por defecto, la MLP recibe 586 valores
-y elige entre acciones de movimiento, salto, ataque, impulso, curación, Clawline,
-Needolin, habilidad/herramienta, desafío y mapa.
+y elige entre siete acciones: neutral, izquierda, derecha, salto, izquierda+salto,
+derecha+salto y abajo+ataque.
 
 El baseline usa una población de 50 individuos, torneo de 3, 2 élites, cruce
-uniforme y mutación gaussiana. Cada individuo debe evaluarse en un episodio:
+uniforme y mutación gaussiana. Con `episode_manager`, cada individuo se evalúa
+automáticamente en un episodio:
 
-1. Reinicia manualmente el juego en el mismo estado inicial.
-2. Inicia el episodio enviando `true` a `/agent/start_episode` (`std_msgs/msg/Bool`).
-3. El nodo `game_control` consume `/agent/action` y convierte los nombres de
-   botones en entradas del teclado en Windows.
-4. Al terminar el episodio, envía su puntuación a `/agent/fitness`
-   (`std_msgs/msg/Float32`). El nodo la registra y selecciona el siguiente
-   individuo. La puntuación y el momento de terminar cada episodio son manuales;
-   el reinicio automático sigue pendiente.
+1. `episode_manager` inicia el episodio y vigila la captura y el límite de tiempo.
+2. `game_control` consume `/agent/action` y envía las teclas al juego.
+3. Al detectar éxito o timeout, el supervisor publica el fitness y solicita
+   reiniciar el juego con F8; después inicia el siguiente episodio.
+
+También se puede evaluar manualmente si `episode_manager` no está ejecutándose:
+inicia `/agent/start_episode` y publica `/agent/fitness` al terminar, como en
+el ejemplo siguiente.
 
 El historial se guarda en `evolution_scores.csv` y la mejor política en
 `best_policy.json`, relativos al directorio desde el que se ejecuta el nodo.
@@ -203,6 +204,36 @@ ros2 topic pub --once /agent/fitness std_msgs/msg/Float32 "{data: 1.0}"
 Repite el proceso con el juego reiniciado para cada individuo. La generación
 cambia automáticamente al registrar las 50 puntuaciones.
 
+### Arranque conjunto en Linux/X11, sin Docker
+
+Compila el workspace una vez si aún no lo has hecho:
+
+```bash
+cd silksong_ws
+source /opt/ros/jazzy/setup.bash
+colcon build --symlink-install --packages-select silksong_capture
+```
+
+Abre Silksong desde Cogfly en su estado inicial y, desde una terminal de la
+misma sesión gráfica X11, ejecuta:
+
+```bash
+./start_training.sh
+```
+
+El lanzador carga ROS 2 y el workspace, inicia `screen_publisher`,
+`evolutionary_agent`, `game_control` (con reinicio F8) y `episode_manager`, y
+marca la salida de cada nodo con su nombre. Pulsa **F1** desde cualquier
+ventana para detener todos los procesos; también se admite Ctrl+C en la
+terminal. Si un nodo falla, el lanzador detiene los demás. Silksong/Cogfly no
+se arrancan ni se cierran desde este script. F1 global requiere Linux/X11 y
+`pynput`; no se admite Wayland.
+
+Durante el entrenamiento, `episode_manager` informa de episodios iniciados,
+fitness y finalización en su salida. `evolutionary_agent` informa del individuo
+y generación, y guarda `evolution_scores.csv` y `best_policy.json` en
+`silksong_ws/`.
+
 Pruebas del núcleo (sin ROS 2):
 
 ```bash
@@ -211,24 +242,24 @@ python3 -m unittest discover -s src/silksong_capture/test -p "test_agent_core.py
 
 ## Control y episodios
 
-El nodo `game_control` convierte `/agent/action` en teclas de Windows:
+El nodo `game_control` convierte `/agent/action` en eventos de teclado mediante
+`pynput` (Windows y Linux con X11):
 
 - izquierda/derecha: flechas del teclado;
-- arriba/abajo: flechas verticales;
 - salto: `Z`;
-- ataque: `X`;
-- esprintar/impulso: `C`;
-- atar/curarse: `A`;
-- Arpón (Clawline): `S`;
-- Needolin: `D`;
-- habilidad/herramienta: `F`;
-- desafiar: `V`;
-- mapa rápido: `Tab`.
+- izquierda+salto / derecha+salto: flecha lateral + `Z` simultáneamente;
+- abajo+ataque: flecha abajo + `X` simultáneamente;
+- neutral: no pulsa ninguna tecla.
 
 El nodo `episode_manager` inicia episodios de 60 segundos y termina uno
 cuando detecta varios fotogramas casi negros seguidos. Esta detección representa
 el fundido negro antes de la siguiente sala. En éxito registra una bonificación
 de fitness; en timeout usa el progreso horizontal máximo observado.
+
+En Linux, ejecuta `game_control` desde la misma sesión gráfica X11 que el juego,
+con `DISPLAY` y los permisos de acceso al servidor X disponibles. Wayland no está
+incluido en el soporte previsto; la inyección de teclado de `pynput` depende de
+X11.
 
 Para ejecutar los tres nodos principales:
 

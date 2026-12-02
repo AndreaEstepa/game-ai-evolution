@@ -1,30 +1,47 @@
-import ctypes
 import json
-import sys
 
 import rclpy
+from rclpy.parameter import Parameter
 from rclpy.node import Node
 from std_msgs.msg import Bool, String
 
 
-KEY_CODES = {
-    "left": 0x25,
-    "right": 0x27,
-    "up": 0x26,
-    "down": 0x28,
-    "jump": 0x5A,
-    "attack": 0x58,
-    "dash": 0x43,
-    "heal": 0x41,
-    "clawline": 0x53,
-    "needolin": 0x44,
-    "skill": 0x46,
-    "challenge": 0x56,
-    "quick_map": 0x09,
-    "interact": 0x45,
-    "escape": 0x1B,
-    "f8": 0x77,
+KEY_BINDINGS = {
+    "left": ("special", "left"),
+    "right": ("special", "right"),
+    "down": ("special", "down"),
+    "jump": ("character", "z"),
+    "attack": ("character", "x"),
+    "f8": ("special", "f8"),
 }
+
+
+def create_key_mapping(key, key_code):
+    """Construye el mapa de teclas usando los tipos de pynput."""
+    mapping = {}
+    for name, (kind, value) in KEY_BINDINGS.items():
+        if kind == "special":
+            mapping[name] = getattr(key, value)
+        else:
+            mapping[name] = key_code.from_char(value)
+    return mapping
+
+
+def update_pressed_keys(controller, key_mapping, active_keys, new_keys):
+    """Aplica las diferencias entre las teclas activas y las solicitadas."""
+    new_keys = set(new_keys)
+    for key_name in active_keys - new_keys:
+        controller.release(key_mapping[key_name])
+    for key_name in new_keys - active_keys:
+        controller.press(key_mapping[key_name])
+    return new_keys
+
+
+def release_pressed_keys(controller, key_mapping, active_keys):
+    """Libera todas las teclas activas y devuelve un conjunto vacío."""
+    for key_name in active_keys:
+        controller.release(key_mapping[key_name])
+    return set()
 
 
 def read_buttons(message_text):
@@ -45,7 +62,7 @@ def read_buttons(message_text):
 
     result = []
     for button in buttons:
-        if button in KEY_CODES and button not in result:
+        if isinstance(button, str) and button in KEY_BINDINGS and button not in result:
             result.append(button)
     return result
 
@@ -57,11 +74,22 @@ class GameControl(Node):
     def __init__(self):
         super().__init__("game_control")
 
-        self.declare_parameter("reset_keys", [])
-        self.reset_keys = list(
-            self.get_parameter("reset_keys").value
+        self.declare_parameter("reset_keys", Parameter.Type.STRING_ARRAY)
+        reset_keys_parameter = self.get_parameter_or(
+            "reset_keys",
+            Parameter("reset_keys", Parameter.Type.STRING_ARRAY, []),
         )
+        self.reset_keys = list(reset_keys_parameter.value)
 
+        try:
+            from pynput.keyboard import Controller, Key, KeyCode
+        except ImportError as error:
+            raise RuntimeError(
+                "Falta pynput; instálalo para habilitar el control de teclado."
+            ) from error
+
+        self.keyboard = Controller()
+        self.key_mapping = create_key_mapping(Key, KeyCode)
         self.active_keys = set()
         self.action_subscription = self.create_subscription(
             String,
@@ -78,48 +106,44 @@ class GameControl(Node):
 
         self.get_logger().info(
             "Control preparado "
-            "Teclas por defecto: flechas, Z, X, C, A, S, D, F, V y Tab"
+            "Acciones: izquierda, derecha, salto y abajo+ataque; "
+            "backend de teclado pynput."
         )
 
-    def press_key(self, key_name, hold_seconds=0.08):
-        if sys.platform != "win32":
-            self.get_logger().warning("Las teclas solo se enviaran en Windows")
+    def press_key(self, key_name):
+        key = self.key_mapping.get(key_name)
+        if key is None:
             return
-        key_code = KEY_CODES.get(key_name)
-        if key_code is None:
-            return
-        ctypes.windll.user32.keybd_event(key_code, 0, 0, 0)
-        ctypes.windll.user32.keybd_event(key_code, 0, 2, 0)
+        self.keyboard.press(key)
+        self.keyboard.release(key)
 
     def on_action(self, message):
         buttons = read_buttons(message.data)
-        new_keys = set(buttons)
-
-        for key_name in self.active_keys - new_keys:
-            if sys.platform == "win32":
-                key_code = KEY_CODES[key_name]
-                ctypes.windll.user32.keybd_event(key_code, 0, 2, 0)
-        for key_name in new_keys - self.active_keys:
-            if sys.platform == "win32":
-                key_code = KEY_CODES[key_name]
-                ctypes.windll.user32.keybd_event(key_code, 0, 0, 0)
-        self.active_keys = new_keys
+        self.active_keys = update_pressed_keys(
+            self.keyboard,
+            self.key_mapping,
+            self.active_keys,
+            buttons,
+        )
 
     def on_reset(self, message):
         if not message.data:
             return
+        self.active_keys = release_pressed_keys(
+            self.keyboard,
+            self.key_mapping,
+            self.active_keys,
+        )
         for key_name in self.reset_keys:
-            if key_name in KEY_CODES:
+            if key_name in self.key_mapping:
                 self.press_key(key_name)
-        self.active_keys.clear()
 
     def stop_keys(self):
-        if sys.platform != "win32":
-            return
-        for key_name in self.active_keys:
-            key_code = KEY_CODES[key_name]
-            ctypes.windll.user32.keybd_event(key_code, 0, 2, 0)
-        self.active_keys.clear()
+        self.active_keys = release_pressed_keys(
+            self.keyboard,
+            self.key_mapping,
+            self.active_keys,
+        )
 
 def main(args=None):
     rclpy.init(args=args)

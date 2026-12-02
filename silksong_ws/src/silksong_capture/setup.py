@@ -22,7 +22,7 @@ setup(
         ('share/' + package_name + '/templates',
             ['../../templates/' + name for name in template_names]),
     ],
-    install_requires=['setuptools', 'mss', 'numpy', 'opencv-python'],
+    install_requires=['setuptools', 'mss', 'numpy', 'opencv-python', 'pynput'],
     zip_safe=True,
     maintainer='pegaso',
     maintainer_email='pegasojuegos@gmail.com',

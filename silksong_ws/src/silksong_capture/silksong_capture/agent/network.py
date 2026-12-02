@@ -5,19 +5,10 @@ ACTION_BUTTONS = {
     "neutral": [],
     "left": ["left"],
     "right": ["right"],
-    "up": ["up"],
-    "down": ["down"],
     "jump": ["jump"],
     "left_jump": ["left", "jump"],
     "right_jump": ["right", "jump"],
-    "attack": ["attack"],
-    "dash": ["dash"],
-    "heal": ["heal"],
-    "clawline": ["clawline"],
-    "needolin": ["needolin"],
-    "skill": ["skill"],
-    "challenge": ["challenge"],
-    "quick_map": ["quick_map"],
+    "down_attack": ["down", "attack"],
 }
 ACTION_NAMES = tuple(ACTION_BUTTONS)
 

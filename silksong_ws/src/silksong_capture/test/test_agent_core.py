@@ -90,13 +90,31 @@ class NetworkTests(unittest.TestCase):
             np.zeros(policy.input_size),
         ), "neutral")
 
-    def test_actions_include_the_default_game_controls(self):
-        self.assertEqual(ACTION_BUTTONS["heal"], ["heal"])
-        self.assertEqual(ACTION_BUTTONS["clawline"], ["clawline"])
-        self.assertEqual(ACTION_BUTTONS["needolin"], ["needolin"])
-        self.assertEqual(ACTION_BUTTONS["skill"], ["skill"])
-        self.assertEqual(ACTION_BUTTONS["challenge"], ["challenge"])
-        self.assertEqual(ACTION_BUTTONS["quick_map"], ["quick_map"])
+    def test_actions_are_limited_to_the_configured_moves(self):
+        self.assertEqual(
+            ACTION_BUTTONS,
+            {
+                "neutral": [],
+                "left": ["left"],
+                "right": ["right"],
+                "jump": ["jump"],
+                "left_jump": ["left", "jump"],
+                "right_jump": ["right", "jump"],
+                "down_attack": ["down", "attack"],
+            },
+        )
+        self.assertEqual(
+            MLPPolicy().action_names,
+            (
+                "neutral",
+                "left",
+                "right",
+                "jump",
+                "left_jump",
+                "right_jump",
+                "down_attack",
+            ),
+        )
 
 
 class EvolutionTests(unittest.TestCase):
