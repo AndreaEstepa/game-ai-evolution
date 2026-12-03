@@ -1,5 +1,8 @@
 import math
 
+import cv2
+import numpy as np
+
 
 def is_black_frame(image, black_level=25.0, black_fraction=0.75):
     """
@@ -31,14 +34,159 @@ def timeout_fitness(max_progress, elapsed_seconds, timeout_seconds):
     elapsed = max(0.0, min(float(elapsed_seconds), timeout_seconds))
     return float(progress * 100.0 - elapsed / timeout_seconds * 20.0)
 
+
+def failure_fitness():
+    """Penaliza una muerte o un fundido que no confirma cambio de sala."""
+    return -100.0
+
+
 def success_fitness(elapsed_seconds, timeout_seconds):
     """
-    Da una bonificacion grande si el jugador llega al fundido negro y asi aprenda
+    Da una bonificacion grande cuando se confirma el cambio de sala.
     """
     elapsed = max(0.0, float(elapsed_seconds))
     timeout = max(1.0, float(timeout_seconds))
     remaining = max(0.0, timeout - elapsed)
     return float(1000.0 + remaining * 10.0)
+
+
+def directional_progress_delta(
+    previous_hornet,
+    current_hornet,
+    camera_shift,
+    image_width,
+    image_height,
+    vertical_weight=2.0,
+):
+    """
+    Devuelve avance relativo al mundo, ponderando subir mas que ir a la derecha.
+
+    camera_shift es el desplazamiento visible del escenario entre dos
+    imagenes.
+    """
+    if image_width <= 0 or image_height <= 0:
+        raise ValueError(
+            "image_width e image_height deben ser mayores que 0"
+        )
+    world_dx = horizontal_world_delta(
+        previous_hornet,
+        current_hornet,
+        camera_shift,
+        image_width,
+    )
+    horizontal = world_dx / float(image_width)
+    hornet_dy = 0.0
+    if previous_hornet is not None and current_hornet is not None:
+        hornet_dy = float(current_hornet[1]) - float(previous_hornet[1])
+    camera_dy = (camera_shift or (0.0, 0.0))[1]
+    world_dy = hornet_dy - float(camera_dy)
+    upward = -world_dy / float(image_height)
+    weight = max(0.0, float(vertical_weight))
+    return float((horizontal + weight * upward) / (1.0 + weight))
+
+
+def horizontal_world_delta(
+    previous_hornet,
+    current_hornet,
+    camera_shift,
+    image_width,
+):
+    """Estima el desplazamiento horizontal de Hornet en coordenadas del mundo."""
+    if image_width <= 0:
+        raise ValueError("image_width debe ser mayor que 0")
+    hornet_dx = 0.0
+    if previous_hornet is not None and current_hornet is not None:
+        hornet_dx = float(current_hornet[0]) - float(previous_hornet[0])
+    camera_dx = (camera_shift or (0.0, 0.0))[0]
+    world_dx = hornet_dx - float(camera_dx)
+    return float(world_dx)
+
+
+def estimate_camera_shift(previous_image, current_image):
+    """Estima el movimiento del escenario entre dos fotogramas consecutivos."""
+    if (
+        previous_image is None
+        or current_image is None
+        or previous_image.size == 0
+        or current_image.size == 0
+    ):
+        return 0.0, 0.0
+
+    height, width = current_image.shape[:2]
+    if previous_image.shape[:2] != (height, width):
+        return 0.0, 0.0
+
+    def small_gray(image):
+        if len(image.shape) == 3:
+            gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+        else:
+            gray = image
+        return cv2.resize(gray, (160, 90)).astype(np.float32)
+
+    previous = small_gray(previous_image)
+    current = small_gray(current_image)
+    window = cv2.createHanningWindow((160, 90), cv2.CV_32F)
+    (shift_x, shift_y), _ = cv2.phaseCorrelate(
+        previous,
+        current,
+        window,
+    )
+    return (
+        float(shift_x * width / 160.0),
+        float(shift_y * height / 90.0),
+    )
+
+
+def is_scene_change(
+    reference_image,
+    candidate_image,
+    difference_threshold=0.25,
+):
+    """Detecta un cambio visual amplio entre dos escenas estables."""
+    if (
+        reference_image is None
+        or candidate_image is None
+        or reference_image.size == 0
+        or candidate_image.size == 0
+    ):
+        return False
+
+    def small_gray(image):
+        if len(image.shape) == 3:
+            gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+        else:
+            gray = image
+        return cv2.resize(gray, (32, 18), interpolation=cv2.INTER_AREA)
+
+    reference = small_gray(reference_image).astype(np.float32)
+    candidate = small_gray(candidate_image).astype(np.float32)
+    difference = float(np.mean(np.abs(reference - candidate)) / 255.0)
+    return difference >= float(difference_threshold)
+
+
+def is_forward_room_transition(
+    reference_image,
+    candidate_image,
+    horizontal_shift,
+    difference_threshold=0.25,
+    minimum_shift=8.0,
+):
+    """
+    Confirma una nueva sala solo si el escenario se desplaza hacia la izquierda.
+
+    El desplazamiento visual a la izquierda indica que Hornet avanza a la
+    derecha: la sala nueva entra por la derecha y la anterior sale por la
+    izquierda.
+    """
+    return (
+        float(horizontal_shift) <= -abs(float(minimum_shift))
+        and is_scene_change(
+            reference_image,
+            candidate_image,
+            difference_threshold,
+        )
+    )
+
 
 def finite_fitness(value):
     """

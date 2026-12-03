@@ -35,7 +35,7 @@ class EvolutionaryAgent(Node):
         self.declare_parameter("binary_input_width", BINARY_INPUT_WIDTH)
         self.declare_parameter("binary_input_height", BINARY_INPUT_HEIGHT)
         self.declare_parameter("hidden_size", 16)
-        self.declare_parameter("population_size", 50)
+        self.declare_parameter("population_size", 10)
         self.declare_parameter("elite_count", 2)
         self.declare_parameter("tournament_size", 3)
         self.declare_parameter("mutation_probability", 0.1)

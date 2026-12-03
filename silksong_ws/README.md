@@ -173,7 +173,7 @@ de la imagen completa. Con los parámetros por defecto, la MLP recibe 586 valore
 y elige entre siete acciones: neutral, izquierda, derecha, salto, izquierda+salto,
 derecha+salto y abajo+ataque.
 
-El baseline usa una población de 50 individuos, torneo de 3, 2 élites, cruce
+El baseline usa una población de 10 individuos, torneo de 3, 2 élites, cruce
 uniforme y mutación gaussiana. Con `episode_manager`, cada individuo se evalúa
 automáticamente en un episodio:
 
@@ -202,7 +202,7 @@ ros2 topic pub --once /agent/fitness std_msgs/msg/Float32 "{data: 1.0}"
 ```
 
 Repite el proceso con el juego reiniciado para cada individuo. La generación
-cambia automáticamente al registrar las 50 puntuaciones.
+cambia automáticamente al registrar las 10 puntuaciones.
 
 ### Arranque conjunto en Linux/X11, sin Docker
 
@@ -251,10 +251,21 @@ El nodo `game_control` convierte `/agent/action` en eventos de teclado mediante
 - abajo+ataque: flecha abajo + `X` simultáneamente;
 - neutral: no pulsa ninguna tecla.
 
-El nodo `episode_manager` inicia episodios de 60 segundos y termina uno
-cuando detecta varios fotogramas casi negros seguidos. Esta detección representa
-el fundido negro antes de la siguiente sala. En éxito registra una bonificación
-de fitness; en timeout usa el progreso horizontal máximo observado.
+El nodo `episode_manager` inicia episodios de 30 segundos y detecta varios
+fotogramas casi negros seguidos como posible transición o muerte. Solo registra
+éxito y su bonificación cuando la escena estable posterior difiere claramente
+de la escena inicial; si no confirma el cambio de sala, aplica una penalización
+de `-100`. Además, solo confirma éxito si el movimiento horizontal estimado
+antes del fundido indica avance hacia la derecha (la sala nueva entra por la
+derecha y la anterior sale por la izquierda); un cambio en sentido contrario o
+sin dirección confirmable también termina el intento como fracaso.
+En timeout, puntúa el desplazamiento estimado respecto al mundo a partir del
+movimiento de Hornet y de la cámara, dando más peso a subir que a avanzar a la
+derecha. El progreso se normaliza y limita entre 0 y 1. La clasificación espera
+cinco fotogramas tras el fundido; `scene_change_threshold` (por defecto, `0.25`)
+ajusta cuánto debe diferir la imagen para confirmar otra sala. Tras el reinicio
+con F8, ignora los fotogramas negros y espera cinco fotogramas visibles antes de
+reanudar la evaluación (`reset_warmup_frames`).
 
 En Linux, ejecuta `game_control` desde la misma sesión gráfica X11 que el juego,
 con `DISPLAY` y los permisos de acceso al servidor X disponibles. Wayland no está

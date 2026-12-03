@@ -7,10 +7,16 @@ from sensor_msgs.msg import Image
 from std_msgs.msg import Bool, Float32, String
 
 from .episode_core import (
+    directional_progress_delta,
+    estimate_camera_shift,
+    failure_fitness,
+    horizontal_world_delta,
+    is_forward_room_transition,
     is_black_frame,
     success_fitness,
     timeout_fitness,
 )
+
 
 class EpisodeManager(Node):
     """
@@ -18,22 +24,48 @@ class EpisodeManager(Node):
     """
     def __init__(self):
         super().__init__("episode_manager")
-        self.declare_parameter("timeout_seconds", 60.0)
+        self.declare_parameter("timeout_seconds", 30.0)
         self.declare_parameter("black_level", 25.0)
         self.declare_parameter("black_fraction", 0.75)
         self.declare_parameter("black_frames", 3)
+        self.declare_parameter("transition_frames", 5)
+        self.declare_parameter("reset_warmup_frames", 5)
+        self.declare_parameter("scene_change_threshold", 0.25)
         self.declare_parameter("restart_delay", 2.0)
 
         self.timeout_seconds = float(self.get_parameter("timeout_seconds").value)
         self.black_level = float(self.get_parameter("black_level").value)
         self.black_fraction = float(self.get_parameter("black_fraction").value)
         self.black_frames_needed = int(self.get_parameter("black_frames").value)
+        self.transition_frames_needed = int(
+            self.get_parameter("transition_frames").value
+        )
+        self.reset_warmup_frames = max(
+            1,
+            int(self.get_parameter("reset_warmup_frames").value),
+        )
+        self.scene_change_threshold = float(
+            self.get_parameter("scene_change_threshold").value
+        )
         self.restart_delay = float(self.get_parameter("restart_delay").value)
         self.bridge = CvBridge()
         self.active = False
         self.start_time = 0.0
         self.black_count = 0
         self.max_progress = 0.0
+        self.progress_total = 0.0
+        self.hornet_position = None
+        self.previous_hornet_position = None
+        self.last_screen = None
+        self.start_scene = None
+        self.transition_pending = False
+        self.transition_frame_count = 0
+        self.transition_candidate = None
+        self.transition_horizontal_shift = 0.0
+        self.recent_horizontal_motion = []
+        self.waiting_for_reset_scene = False
+        self.reset_visible_frame_count = 0
+        self.reset_scene_candidate = None
 
         self.start_publisher = self.create_publisher(
             Bool,
@@ -72,8 +104,8 @@ class EpisodeManager(Node):
         self.timer = self.create_timer(0.1, self.check_timeout)
         self.create_timer(0.5, self.start_first_episode)
         self.get_logger().info(
-            "Supervisor preparado. Objetivo: fundido negro; "
-            "limite: 60 segundos."
+            "Supervisor preparado. Objetivo: cambio de sala confirmado; "
+            f"limite: {self.timeout_seconds:g} segundos."
         )
 
     def start_first_episode(self):
@@ -86,6 +118,19 @@ class EpisodeManager(Node):
         self.start_time = time.monotonic()
         self.black_count = 0
         self.max_progress = 0.0
+        self.progress_total = 0.0
+        self.hornet_position = None
+        self.previous_hornet_position = None
+        self.last_screen = None
+        self.start_scene = None
+        self.transition_pending = False
+        self.transition_frame_count = 0
+        self.transition_candidate = None
+        self.transition_horizontal_shift = 0.0
+        self.recent_horizontal_motion = []
+        self.waiting_for_reset_scene = True
+        self.reset_visible_frame_count = 0
+        self.reset_scene_candidate = None
         message = Bool()
         message.data = True
         self.start_publisher.publish(message)
@@ -103,10 +148,14 @@ class EpisodeManager(Node):
             if hornet is not None:
                 center = hornet.get("center")
                 if center is not None:
-                    hornet_x = float(center["x"])
-                    progress = hornet_x / 320.0
-                    if progress > self.max_progress:
-                        self.max_progress = progress
+                    self.hornet_position = (
+                        float(center["x"]),
+                        float(center["y"]),
+                    )
+                else:
+                    self.hornet_position = None
+            else:
+                self.hornet_position = None
         except (json.JSONDecodeError, KeyError, TypeError, ValueError):
             return
 
@@ -121,25 +170,94 @@ class EpisodeManager(Node):
             )
             return
 
-        if is_black_frame(
+        is_black = is_black_frame(
             image,
             black_level=self.black_level,
             black_fraction=self.black_fraction,
-        ):
-            self.black_count += 1
-        else:
-            self.black_count = 0
+        )
+        if self.waiting_for_reset_scene:
+            if is_black:
+                self.reset_visible_frame_count = 0
+                self.reset_scene_candidate = None
+                return
 
-        if self.black_count >= self.black_frames_needed:
-            elapsed = time.monotonic() - self.start_time
-            fitness = success_fitness(elapsed, self.timeout_seconds)
-            self.end_episode("success", fitness)
+            self.reset_visible_frame_count += 1
+            self.reset_scene_candidate = image.copy()
+            if self.reset_visible_frame_count >= self.reset_warmup_frames:
+                self.waiting_for_reset_scene = False
+                self.start_scene = self.reset_scene_candidate
+                self.last_screen = self.reset_scene_candidate
+                self.previous_hornet_position = self.hornet_position
+            return
+
+        if is_black:
+            self.black_count += 1
+            if self.black_count >= self.black_frames_needed:
+                self.transition_pending = True
+                self.transition_frame_count = 0
+                self.transition_candidate = None
+                self.transition_horizontal_shift = -sum(
+                    self.recent_horizontal_motion
+                )
+            return
+
+        self.black_count = 0
+
+        if self.transition_pending:
+            self.transition_candidate = image.copy()
+            self.transition_frame_count += 1
+            if self.transition_frame_count >= self.transition_frames_needed:
+                if is_forward_room_transition(
+                    self.start_scene,
+                    self.transition_candidate,
+                    self.transition_horizontal_shift,
+                    self.scene_change_threshold,
+                ):
+                    elapsed = time.monotonic() - self.start_time
+                    self.end_episode(
+                        "success",
+                        success_fitness(elapsed, self.timeout_seconds),
+                    )
+                else:
+                    self.end_episode("death", failure_fitness())
+            return
+
+        if self.start_scene is None:
+            self.start_scene = image.copy()
+
+        camera_shift = estimate_camera_shift(self.last_screen, image)
+        height, width = image.shape[:2]
+        horizontal_motion = horizontal_world_delta(
+            self.previous_hornet_position,
+            self.hornet_position,
+            camera_shift,
+            width,
+        )
+        self.recent_horizontal_motion.append(horizontal_motion)
+        if len(self.recent_horizontal_motion) > 10:
+            self.recent_horizontal_motion.pop(0)
+        self.progress_total += directional_progress_delta(
+            self.previous_hornet_position,
+            self.hornet_position,
+            camera_shift,
+            width,
+            height,
+        )
+        self.max_progress = max(
+            self.max_progress,
+            min(1.0, max(0.0, self.progress_total)),
+        )
+        self.previous_hornet_position = self.hornet_position
+        self.last_screen = image.copy()
 
     def check_timeout(self):
         if not self.active:
             return
         elapsed = time.monotonic() - self.start_time
         if elapsed >= self.timeout_seconds:
+            if self.transition_pending:
+                self.end_episode("death", failure_fitness())
+                return
             fitness = timeout_fitness(
                 self.max_progress,
                 elapsed,
@@ -152,9 +270,6 @@ class EpisodeManager(Node):
             return
         elapsed = time.monotonic() - self.start_time
         self.active = False
-        start_message = Bool()
-        start_message.data = False
-        self.start_publisher.publish(start_message)
         fitness_message = Float32()
         fitness_message.data = float(fitness)
         self.fitness_publisher.publish(fitness_message)

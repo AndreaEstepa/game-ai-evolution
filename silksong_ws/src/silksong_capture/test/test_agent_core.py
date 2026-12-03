@@ -13,7 +13,13 @@ from silksong_capture.agent.observations import (
     encode_detections,
 )
 from silksong_capture.agent.episode_core import (
+    directional_progress_delta,
+    estimate_camera_shift,
+    failure_fitness,
+    horizontal_world_delta,
+    is_forward_room_transition,
     is_black_frame,
+    is_scene_change,
     success_fitness,
     timeout_fitness,
 )
@@ -164,6 +170,98 @@ class EpisodeTests(unittest.TestCase):
             timeout_seconds=60,
         )
         self.assertEqual(fitness, 30.0)
+
+    def test_upward_progress_is_weighted_more_than_rightward_progress(self):
+        rightward = directional_progress_delta(
+            (100, 100),
+            (132, 100),
+            (0, 0),
+            320,
+            180,
+        )
+        upward = directional_progress_delta(
+            (100, 100),
+            (100, 82),
+            (0, 0),
+            320,
+            180,
+        )
+
+        self.assertAlmostEqual(rightward, 1 / 30)
+        self.assertAlmostEqual(upward, 1 / 15)
+
+    def test_camera_scroll_counts_as_world_progress(self):
+        previous = np.random.default_rng(7).integers(
+            0,
+            256,
+            (180, 320, 3),
+            dtype=np.uint8,
+        )
+        current = np.roll(previous, -24, axis=1)
+
+        shift_x, _ = estimate_camera_shift(previous, current)
+        progress = directional_progress_delta(
+            (160, 90),
+            (160, 90),
+            (shift_x, 0),
+            320,
+            180,
+        )
+
+        self.assertLess(shift_x, 0)
+        self.assertGreater(progress, 0)
+
+    def test_scene_change_compares_stable_room_appearance(self):
+        first_scene = np.zeros((180, 320, 3), dtype=np.uint8)
+        same_scene = first_scene.copy()
+        different_scene = np.full((180, 320, 3), 255, dtype=np.uint8)
+
+        self.assertFalse(is_scene_change(first_scene, same_scene))
+        self.assertTrue(is_scene_change(first_scene, different_scene))
+
+    def test_room_transition_requires_scene_to_move_right_to_left(self):
+        first_scene = np.zeros((180, 320, 3), dtype=np.uint8)
+        next_scene = np.full((180, 320, 3), 255, dtype=np.uint8)
+
+        self.assertTrue(is_forward_room_transition(
+            first_scene,
+            next_scene,
+            horizontal_shift=-12,
+        ))
+        self.assertFalse(is_forward_room_transition(
+            first_scene,
+            next_scene,
+            horizontal_shift=12,
+        ))
+        self.assertFalse(is_forward_room_transition(
+            first_scene,
+            next_scene,
+            horizontal_shift=0,
+        ))
+
+    def test_room_transition_direction_uses_world_motion_before_fade(self):
+        rightward_motion = horizontal_world_delta(
+            (160, 90),
+            (160, 90),
+            (-12, 0),
+            320,
+        )
+        leftward_motion = horizontal_world_delta(
+            (160, 90),
+            (160, 90),
+            (12, 0),
+            320,
+        )
+
+        self.assertGreater(rightward_motion, 0)
+        self.assertLess(leftward_motion, 0)
+
+    def test_failure_fitness_is_worse_than_timeout_and_success(self):
+        self.assertLess(failure_fitness(), timeout_fitness(0.0, 60, 60))
+        self.assertLess(
+            failure_fitness(),
+            success_fitness(30, 60),
+        )
 
     def test_success_fitness_has_completion_bonus(self):
         fitness = success_fitness(

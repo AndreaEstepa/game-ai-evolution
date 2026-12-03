@@ -7,7 +7,7 @@ class GeneticAlgorithm:
     def __init__(
         self,
         gene_count,
-        population_size=50,
+        population_size=10,
         elite_count=2,
         tournament_size=3,
         mutation_probability=0.1,
