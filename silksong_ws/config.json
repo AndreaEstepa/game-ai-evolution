@@ -33,6 +33,10 @@
 		},
 		"combined_flower_overlap": 0.3,
 		"combined_flower_min_score": 0.5,
+		"exit_detection": {
+			"enabled": true,
+			"threshold": 0.75
+		},
 		
 		"red_detection": {
 			"enabled": true,

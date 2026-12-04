@@ -5,7 +5,10 @@ import cv2
 import numpy as np
 
 
-OBSERVATION_SIZE = 10
+MAX_FLOWERS = 8
+FLOWER_FEATURES = 4
+HORNET_FEATURES = 5
+OBSERVATION_SIZE = HORNET_FEATURES + MAX_FLOWERS * FLOWER_FEATURES
 BINARY_INPUT_WIDTH = 32
 BINARY_INPUT_HEIGHT = 18
 
@@ -63,11 +66,15 @@ def encode_binary_image(image, width=BINARY_INPUT_WIDTH, height=BINARY_INPUT_HEI
     return resized.astype(np.float32).reshape(-1) / 255.0
 
 
-def encode_detections(payload, image_width=320, image_height=180):
+def encode_detections(
+    payload,
+    image_width=320,
+    image_height=180,
+    max_flowers=MAX_FLOWERS,
+):
     """
-    Emcodea las detecciones JSON en una observacion normalizada de tamaño fijo
+    Codifica Hornet y un conjunto de flores en una observacion de tamaño fijo.
     """
-    #lee el mensaje y comprueba que sea un objeto JSON
     try:
         detections = json.loads(payload)
     except (json.JSONDecodeError, TypeError) as error:
@@ -81,8 +88,11 @@ def encode_detections(payload, image_width=320, image_height=180):
 
     if image_width <= 0 or image_height <= 0:
         raise ValueError("image_width e image_height deben ser mayores que 0")
+    max_flowers = _number(max_flowers, "max_flowers")
+    if max_flowers <= 0 or not max_flowers.is_integer():
+        raise ValueError("max_flowers debe ser un entero positivo")
+    max_flowers = int(max_flowers)
 
-    # Posicion normalizada de Hornet.
     hornet = detections.get("hornet")
     if hornet is None:
         hornet_x = image_width / 2.0
@@ -101,56 +111,38 @@ def encode_detections(payload, image_width=320, image_height=180):
         orientation = {"L": -1.0, "R": 1.0}.get(orientation_name, 0.0)
         hornet_score = _score(hornet, "hornet")
 
-    # Busca la flor mas cercana a Hornet.
     flowers = detections.get("flowers", [])
     if not isinstance(flowers, list):
         raise ValueError("flowers debe ser una lista")
 
-    nearest_flower = None
-    nearest_distance = math.inf
-
+    candidates = []
     for index, flower in enumerate(flowers):
         if not isinstance(flower, dict):
             raise ValueError(f"flowers[{index}] debe ser un objeto")
-
         flower_x, flower_y = _center(flower, f"flowers[{index}]")
-        distance = math.hypot(flower_x - hornet_x, flower_y - hornet_y)
+        dx = float(np.clip((flower_x - hornet_x) / image_width, -1.0, 1.0))
+        dy = float(np.clip((flower_y - hornet_y) / image_height, -1.0, 1.0))
+        score = _score(flower, f"flowers[{index}]")
+        distance = math.hypot(dx, dy)
+        candidates.append((distance, dx, dy, score))
 
-        if distance < nearest_distance:
-            nearest_distance = distance
-            nearest_flower = (flower, flower_x, flower_y, index)
-
-    if nearest_flower is None:
-        flower_dx = 0.0
-        flower_dy = 0.0
-        flower_distance = 0.0
-        flower_present = 0.0
-        flower_score = 0.0
-    else:
-        flower, flower_x, flower_y, index = nearest_flower
-        flower_dx = (flower_x - hornet_x) / image_width
-        flower_dy = (flower_y - hornet_y) / image_height
-        flower_dx = float(max(-1.0, min(1.0, flower_dx)))
-        flower_dy = float(max(-1.0, min(1.0, flower_dy)))
-        flower_distance = math.hypot(flower_dx, flower_dy)
-        flower_distance = min(flower_distance / math.sqrt(2.0), 1.0)
-        flower_present = 1.0
-        flower_score = _score(flower, f"flowers[{index}]")
+    # Canonical ordering makes the encoding independent of detector list order.
+    candidates.sort(key=lambda item: (item[0], item[1], item[2], -item[3]))
+    flower_features = np.zeros(max_flowers * FLOWER_FEATURES, dtype=np.float32)
+    for slot, (_, dx, dy, score) in enumerate(candidates[:max_flowers]):
+        offset = slot * FLOWER_FEATURES
+        flower_features[offset:offset + FLOWER_FEATURES] = (dx, dy, score, 1.0)
 
     hornet_x_normalized = hornet_x / image_width
     hornet_y_normalized = hornet_y / image_height
     hornet_x_normalized = max(0.0, min(1.0, hornet_x_normalized))
     hornet_y_normalized = max(0.0, min(1.0, hornet_y_normalized))
 
-    return np.array([
+    hornet_features = np.array([
         hornet_x_normalized,
         hornet_y_normalized,
         hornet_present,
         orientation,
         hornet_score,
-        flower_dx,
-        flower_dy,
-        flower_distance,
-        flower_present,
-        flower_score,
-    ])
+    ], dtype=np.float32)
+    return np.concatenate((hornet_features, flower_features))

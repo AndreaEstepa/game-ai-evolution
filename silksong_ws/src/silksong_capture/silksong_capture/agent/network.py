@@ -1,5 +1,7 @@
 import numpy as np
 
+from .observations import OBSERVATION_SIZE
+
 
 ACTION_BUTTONS = {
     "neutral": [],
@@ -14,7 +16,12 @@ ACTION_NAMES = tuple(ACTION_BUTTONS)
 
 
 class MLPPolicy:
-    def __init__(self, input_size=10, hidden_size=16, action_names=ACTION_NAMES):
+    def __init__(
+        self,
+        input_size=OBSERVATION_SIZE,
+        hidden_size=16,
+        action_names=ACTION_NAMES,
+    ):
         """
         Crea una politica con el tamaño de entrada, oculta y de accion configurado
         """
@@ -31,6 +38,33 @@ class MLPPolicy:
         Devuelve el numero de pesos y sesgos en la politica
         """
         return (self.hidden_size * self.input_size+self.hidden_size+ len(self.action_names) * self.hidden_size + len(self.action_names))
+
+    def initialize_genome(self, random_generator):
+        """Create fan-in-scaled MLP weights and zero biases."""
+        input_limit = np.sqrt(
+            6.0 / (self.input_size + self.hidden_size)
+        )
+        output_limit = np.sqrt(
+            6.0 / (self.hidden_size + len(self.action_names))
+        )
+        hidden_weights = random_generator.uniform(
+            -input_limit,
+            input_limit,
+            size=self.hidden_size * self.input_size,
+        )
+        hidden_biases = np.zeros(self.hidden_size)
+        output_weights = random_generator.uniform(
+            -output_limit,
+            output_limit,
+            size=len(self.action_names) * self.hidden_size,
+        )
+        output_biases = np.zeros(len(self.action_names))
+        return np.concatenate((
+            hidden_weights,
+            hidden_biases,
+            output_weights,
+            output_biases,
+        ))
 
     def forward(self, genome, observation):
         """

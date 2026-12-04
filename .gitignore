@@ -45,6 +45,8 @@ temp/
 build/
 install/
 log/
+silksong_ws/training_state*.json
+silksong_ws/best_policy.archive-*.json
 
 # Steam user ID environment file
 .steamuid

@@ -13,6 +13,7 @@ class GeneticAlgorithm:
         mutation_probability=0.1,
         mutation_sigma=0.15,
         seed=1,
+        initial_population=None,
     ):
         """
         Inicializa una poblacion reproducible de genomas de valores reales
@@ -40,11 +41,22 @@ class GeneticAlgorithm:
         self._random = np.random.default_rng(seed)
 
         #cada fila de population es un individuo formado porpesos dela red.
-        self.population = self._random.normal(
-            0.0,
-            0.5,
-            size=(population_size, gene_count),
-        )
+        if initial_population is None:
+            self.population = self._random.normal(
+                0.0,
+                0.5,
+                size=(population_size, gene_count),
+            )
+        else:
+            population = np.asarray(initial_population, dtype=np.float64)
+            if population.shape != (population_size, gene_count):
+                raise ValueError(
+                    "initial_population debe coincidir con population_size "
+                    "y gene_count"
+                )
+            if not np.all(np.isfinite(population)):
+                raise ValueError("initial_population debe contener valores finitos")
+            self.population = population.copy()
 
         self.fitnesses = [None] * self.population_size
         self.generation = 0
@@ -90,6 +102,134 @@ class GeneticAlgorithm:
 
         self._advance_generation()
         return True
+
+    def state_dict(self):
+        return {
+            "schema_version": 1,
+            "config": {
+                "gene_count": self.gene_count,
+                "population_size": self.population_size,
+                "elite_count": self.elite_count,
+                "tournament_size": self.tournament_size,
+                "mutation_probability": self.mutation_probability,
+                "mutation_sigma": self.mutation_sigma,
+            },
+            "population": self.population.tolist(),
+            "fitnesses": self.fitnesses.copy(),
+            "generation": self.generation,
+            "individual_index": self.individual_index,
+            "best_fitness": self.best_fitness,
+            "best_genome": (
+                None if self.best_genome is None else self.best_genome.tolist()
+            ),
+            "best_generation": self.best_generation,
+            "best_individual_index": self.best_individual_index,
+            "rng_state": self._random.bit_generator.state,
+        }
+
+    def load_state_dict(self, state):
+        if not isinstance(state, dict) or state.get("schema_version") != 1:
+            raise ValueError("Versión de estado evolutivo incompatible")
+
+        expected_config = {
+            "gene_count": self.gene_count,
+            "population_size": self.population_size,
+            "elite_count": self.elite_count,
+            "tournament_size": self.tournament_size,
+            "mutation_probability": self.mutation_probability,
+            "mutation_sigma": self.mutation_sigma,
+        }
+        if state.get("config") != expected_config:
+            raise ValueError("La configuración del algoritmo no coincide con el checkpoint")
+
+        population = np.asarray(state.get("population"), dtype=np.float64)
+        if population.shape != (self.population_size, self.gene_count):
+            raise ValueError("La forma de la población del checkpoint no es válida")
+        if not np.all(np.isfinite(population)):
+            raise ValueError("La población del checkpoint debe contener valores finitos")
+
+        fitnesses = state.get("fitnesses")
+        if not isinstance(fitnesses, list) or len(fitnesses) != self.population_size:
+            raise ValueError("Las puntuaciones del checkpoint no son válidas")
+        for fitness in fitnesses:
+            if fitness is not None and (
+                not isinstance(fitness, (int, float))
+                or isinstance(fitness, bool)
+                or not math.isfinite(fitness)
+            ):
+                raise ValueError("Las puntuaciones del checkpoint deben ser finitas")
+
+        generation = state.get("generation")
+        individual_index = state.get("individual_index")
+        if (
+            not isinstance(generation, int)
+            or isinstance(generation, bool)
+            or generation < 0
+        ):
+            raise ValueError("La generación del checkpoint no es válida")
+        if (
+            not isinstance(individual_index, int)
+            or isinstance(individual_index, bool)
+            or not 0 <= individual_index < self.population_size
+        ):
+            raise ValueError("El individuo activo del checkpoint no es válido")
+        if any(value is None for value in fitnesses[:individual_index]):
+            raise ValueError("El checkpoint tiene puntuaciones incompletas anteriores")
+        if any(value is not None for value in fitnesses[individual_index:]):
+            raise ValueError("El checkpoint tiene puntuaciones posteriores al individuo activo")
+
+        best_fitness = state.get("best_fitness")
+        best_genome_value = state.get("best_genome")
+        if best_fitness is None:
+            if (
+                best_genome_value is not None
+                or state.get("best_generation") is not None
+                or state.get("best_individual_index") is not None
+            ):
+                raise ValueError("El checkpoint no puede tener genoma sin mejor puntuación")
+            best_genome = None
+        else:
+            if (
+                not isinstance(best_fitness, (int, float))
+                or isinstance(best_fitness, bool)
+                or not math.isfinite(best_fitness)
+            ):
+                raise ValueError("La mejor puntuación del checkpoint no es válida")
+            best_genome = np.asarray(best_genome_value, dtype=np.float64)
+            if best_genome.shape != (self.gene_count,) or not np.all(
+                np.isfinite(best_genome)
+            ):
+                raise ValueError("El mejor genoma del checkpoint no es válido")
+            best_generation = state.get("best_generation")
+            best_individual_index = state.get("best_individual_index")
+            if (
+                not isinstance(best_generation, int)
+                or isinstance(best_generation, bool)
+                or best_generation < 0
+                or not isinstance(best_individual_index, int)
+                or isinstance(best_individual_index, bool)
+                or not 0 <= best_individual_index < self.population_size
+            ):
+                raise ValueError("La procedencia del mejor genoma no es válida")
+
+        rng = np.random.default_rng()
+        try:
+            rng.bit_generator.state = state["rng_state"]
+        except (KeyError, TypeError, ValueError) as error:
+            raise ValueError("El estado aleatorio del checkpoint no es válido") from error
+
+        self.population = population.copy()
+        self.fitnesses = [
+            None if value is None else float(value)
+            for value in fitnesses
+        ]
+        self.generation = generation
+        self.individual_index = individual_index
+        self.best_fitness = None if best_fitness is None else float(best_fitness)
+        self.best_genome = None if best_genome is None else best_genome.copy()
+        self.best_generation = state.get("best_generation")
+        self.best_individual_index = state.get("best_individual_index")
+        self._random.bit_generator.state = rng.bit_generator.state
 
     def _select_parent(self):
         # Elige varios individuos al azar y devuelve el que tiene mejor fitness.

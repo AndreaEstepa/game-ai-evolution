@@ -20,5 +20,5 @@ source "$WORKSPACE_DIR/install/setup.bash"
 set -u
 cd "$WORKSPACE_DIR"
 
-exec python3 "$WORKSPACE_DIR/start_training.py"
+exec python3 "$WORKSPACE_DIR/start_training.py" "$@"
   

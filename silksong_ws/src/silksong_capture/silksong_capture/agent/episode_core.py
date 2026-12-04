@@ -104,17 +104,26 @@ def horizontal_world_delta(
 
 def estimate_camera_shift(previous_image, current_image):
     """Estima el movimiento del escenario entre dos fotogramas consecutivos."""
+    shift, _ = estimate_camera_shift_with_confidence(
+        previous_image,
+        current_image,
+    )
+    return shift
+
+
+def estimate_camera_shift_with_confidence(previous_image, current_image):
+    """Return screen displacement and phase-correlation response."""
     if (
         previous_image is None
         or current_image is None
         or previous_image.size == 0
         or current_image.size == 0
     ):
-        return 0.0, 0.0
+        return (0.0, 0.0), 0.0
 
     height, width = current_image.shape[:2]
     if previous_image.shape[:2] != (height, width):
-        return 0.0, 0.0
+        return (0.0, 0.0), 0.0
 
     def small_gray(image):
         if len(image.shape) == 3:
@@ -126,15 +135,18 @@ def estimate_camera_shift(previous_image, current_image):
     previous = small_gray(previous_image)
     current = small_gray(current_image)
     window = cv2.createHanningWindow((160, 90), cv2.CV_32F)
-    (shift_x, shift_y), _ = cv2.phaseCorrelate(
+    (shift_x, shift_y), response = cv2.phaseCorrelate(
         previous,
         current,
         window,
     )
-    return (
+    shift = (
         float(shift_x * width / 160.0),
         float(shift_y * height / 90.0),
     )
+    if not all(math.isfinite(value) for value in (*shift, response)):
+        return (0.0, 0.0), 0.0
+    return shift, max(0.0, min(float(response), 1.0))
 
 
 def is_scene_change(
@@ -186,6 +198,26 @@ def is_forward_room_transition(
             difference_threshold,
         )
     )
+
+
+def classify_terminal_outcome(
+    scene_changed,
+    exit_type,
+    horizontal_motion,
+    minimum_motion=0.0,
+):
+    """Classify a stable post-fade scene using the visible passage and travel."""
+    motion = float(horizontal_motion)
+    threshold = max(0.0, float(minimum_motion))
+    if not math.isfinite(motion) or not math.isfinite(threshold):
+        raise ValueError("El movimiento terminal debe ser finito")
+    if not scene_changed:
+        return "death"
+    if exit_type == "right" and motion > threshold:
+        return "success"
+    if exit_type == "left" and motion < -threshold:
+        return "wrong_exit"
+    return "unknown"
 
 
 def finite_fitness(value):

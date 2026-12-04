@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Launch the ROS training nodes and stop them on a global F1 press."""
 
+import argparse
 import os
 import shutil
 import signal
@@ -79,8 +80,16 @@ def stop_processes(processes):
         process.wait()
 
 
-def main():
+def main(argv=None):
     """Start all ROS nodes and stop them on F1 or a process signal."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--new-population",
+        action="store_true",
+        help="archive the current training checkpoint and start a fresh population",
+    )
+    options = parser.parse_args(argv)
+
     try:
         from pynput import keyboard
     except ImportError as error:
@@ -129,6 +138,12 @@ def main():
                 break
 
             command = [ros2, 'run', 'silksong_capture', executable, *arguments]
+            if executable == 'evolutionary_agent' and options.new_population:
+                command.extend([
+                    '--ros-args',
+                    '-p',
+                    'start_new_population:=true',
+                ])
             try:
                 process = subprocess.Popen(
                     command,

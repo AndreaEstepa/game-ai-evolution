@@ -1,3 +1,5 @@
+from pathlib import Path
+
 from setuptools import find_packages, setup
 package_name = 'silksong_capture'
 template_names = [
@@ -8,6 +10,13 @@ template_names = [
     'flower.png',
     'flowerBin.png',
     'flowerRed.png',
+    'exit_right.png',
+    'exit_left.png',
+]
+template_paths = [
+    '../../templates/' + name
+    for name in template_names
+    if Path('../../templates/' + name).is_file()
 ]
 
 setup(
@@ -20,7 +29,7 @@ setup(
         ('share/' + package_name, ['package.xml']),
         ('share/' + package_name + '/config', ['config/config.json']),
         ('share/' + package_name + '/templates',
-            ['../../templates/' + name for name in template_names]),
+            template_paths),
     ],
     install_requires=['setuptools', 'mss', 'numpy', 'opencv-python', 'pynput'],
     zip_safe=True,

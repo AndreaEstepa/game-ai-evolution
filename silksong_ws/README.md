@@ -166,43 +166,56 @@ binaria como `sensor_msgs/msg/Image`.
 
 El ejecutable `evolutionary_agent` combina `/vision/detections` con la máscara
 binaria de `/vision/binary` y publica acciones abstractas en `/agent/action`
-(`std_msgs/msg/String`). La observación incluye 10 valores de detección y una
-versión reducida de la máscara de 32x18 valores normalizados. Así la política
-recibe contexto visual sin tener que aprender directamente de los 57.600 píxeles
-de la imagen completa. Con los parámetros por defecto, la MLP recibe 586 valores
-y elige entre siete acciones: neutral, izquierda, derecha, salto, izquierda+salto,
-derecha+salto y abajo+ataque.
+(`std_msgs/msg/String`). La observación contiene cinco valores de Hornet y hasta
+ocho registros de flores con posición relativa normalizada, confianza y máscara
+de presencia. Las detecciones se ordenan canónicamente por distancia y posición,
+por lo que el orden del JSON no cambia la entrada. La cuadrícula binaria reducida
+aporta otros 576 valores; con los parámetros por defecto, la MLP recibe 613
+valores y elige entre siete acciones: neutral, izquierda, derecha, salto,
+izquierda+salto, derecha+salto y abajo+ataque.
 
 El baseline usa una población de 10 individuos, torneo de 3, 2 élites, cruce
-uniforme y mutación gaussiana. Con `episode_manager`, cada individuo se evalúa
+uniforme y mutación gaussiana. La inicialización de los pesos de la MLP usa
+escalado por fan-in/fan-out y sesgos a cero para reducir la saturación con la
+nueva dimensión de entrada. Con `episode_manager`, cada individuo se evalúa
 automáticamente en un episodio:
 
 1. `episode_manager` inicia el episodio y vigila la captura y el límite de tiempo.
 2. `game_control` consume `/agent/action` y envía las teclas al juego.
-3. Al detectar éxito o timeout, el supervisor publica el fitness y solicita
-   reiniciar el juego con F8; después inicia el siguiente episodio.
+3. El supervisor puntúa aterrizajes confirmados, progreso entre landmarks,
+   eventos terminales y tiempo; guarda estadísticas del episodio y solicita
+   reiniciar el juego con F8.
 
-También se puede evaluar manualmente si `episode_manager` no está ejecutándose:
-inicia `/agent/start_episode` y publica `/agent/fitness` al terminar, como en
-el ejemplo siguiente.
+El agente y el supervisor coordinan el inicio y cierre con eventos JSON
+identificados por `run_id` y `episode_id`. El supervisor no inicia el siguiente
+episodio hasta que el agente confirma que ha guardado el resultado. Para una
+prueba manual sin `episode_manager`, publica eventos `/agent/episode_event` con
+el mismo `run_id` y un `episode_id` creciente.
 
-El historial se guarda en `evolution_scores.csv` y la mejor política en
-`best_policy.json`, relativos al directorio desde el que se ejecuta el nodo.
-Los parámetros de población, mutación, dimensiones de imagen y rutas de salida
-se pueden sobrescribir como parámetros ROS 2.
+El historial de fitness se guarda en `evolution_scores.csv`; las métricas por
+episodio van a `episode_metrics.csv` y el mapa de flores a `flower_map.json`.
+La mejor política se guarda en `best_policy.json` con metadatos de versión y
+dimensiones. Estos archivos son relativos al directorio desde el que se ejecuta
+cada nodo. Los parámetros de población, mutación, número máximo de flores,
+recompensas y rutas de salida se pueden sobrescribir como parámetros ROS 2.
+Las políticas antiguas de 586 entradas no son compatibles con la nueva
+representación. `best_policy.json` conserva el mejor genoma como referencia; el
+entrenamiento reanuda el estado completo desde `training_state.json`.
 
 Ejemplo de evaluación manual, con el publicador de visión y el agente ya
 ejecutándose:
 
 ```bash
 ros2 topic echo /agent/action
-ros2 topic pub --once /agent/start_episode std_msgs/msg/Bool "{data: true}"
-# Al terminar el episodio, envía una puntuación: los valores mayores son mejores.
-ros2 topic pub --once /agent/fitness std_msgs/msg/Float32 "{data: 1.0}"
+ros2 topic pub --once /agent/episode_event std_msgs/msg/String \
+  "{data: '{\"type\":\"start\",\"run_id\":\"manual-1\",\"episode_id\":1}'}"
+# Al terminar, envía el resultado usando los mismos identificadores.
+ros2 topic pub --once /agent/episode_event std_msgs/msg/String \
+  "{data: '{\"type\":\"result\",\"run_id\":\"manual-1\",\"episode_id\":1,\"outcome\":\"timeout\",\"fitness\":1.0}'}"
 ```
 
-Repite el proceso con el juego reiniciado para cada individuo. La generación
-cambia automáticamente al registrar las 10 puntuaciones.
+El agente publica los acuses en `/agent/episode_ack`; en una ejecución manual,
+espera el acuse `result_accepted` antes de enviar el siguiente inicio.
 
 ### Arranque conjunto en Linux/X11, sin Docker
 
@@ -221,6 +234,21 @@ misma sesión gráfica X11, ejecuta:
 ./start_training.sh
 ```
 
+El progreso evolutivo se reanuda automáticamente desde
+`training_state.json`, incluyendo generación, población, individuo actual,
+puntuaciones parciales y estado aleatorio. Para iniciar una población nueva sin
+perder el entrenamiento anterior, usa:
+
+```bash
+./start_training.sh --new-population
+```
+
+El checkpoint previo se conserva como `training_state.archive-*.json`; el nuevo
+entrenamiento empieza desde cero y usa `training_state.json`. Si todavía no hay
+checkpoint, no se puede reconstruir la población ni sus puntuaciones parciales
+a partir de `evolution_scores.csv` o `best_policy.json`; el agente lo indicará y
+conservará la política previa en un archivo `best_policy.archive-*.json`.
+
 El lanzador carga ROS 2 y el workspace, inicia `screen_publisher`,
 `evolutionary_agent`, `game_control` (con reinicio F8) y `episode_manager`, y
 marca la salida de cada nodo con su nombre. Pulsa **F1** desde cualquier
@@ -231,13 +259,19 @@ se arrancan ni se cierran desde este script. F1 global requiere Linux/X11 y
 
 Durante el entrenamiento, `episode_manager` informa de episodios iniciados,
 fitness y finalización en su salida. `evolutionary_agent` informa del individuo
-y generación, y guarda `evolution_scores.csv` y `best_policy.json` en
-`silksong_ws/`.
+y generación, y guarda `evolution_scores.csv`, `best_policy.json` y el
+checkpoint de evolución en `silksong_ws/`. El resultado de cada episodio se
+confirma mediante un ID y un acuse antes de que el supervisor reinicie el juego;
+así una notificación fuera de orden no se contabiliza como un episodio nuevo.
+El supervisor guarda las estadísticas y el mapa persistente en ese mismo
+directorio de ejecución.
 
 Pruebas del núcleo (sin ROS 2):
 
 ```bash
 python3 -m unittest discover -s src/silksong_capture/test -p "test_agent_core.py"
+python3 -m unittest discover -s src/silksong_capture/test -p "test_navigation.py"
+python3 -m unittest discover -s src/silksong_capture/test -p "test_training_lifecycle.py"
 ```
 
 ## Control y episodios
@@ -252,20 +286,37 @@ El nodo `game_control` convierte `/agent/action` en eventos de teclado mediante
 - neutral: no pulsa ninguna tecla.
 
 El nodo `episode_manager` inicia episodios de 30 segundos y detecta varios
-fotogramas casi negros seguidos como posible transición o muerte. Solo registra
-éxito y su bonificación cuando la escena estable posterior difiere claramente
-de la escena inicial; si no confirma el cambio de sala, aplica una penalización
-de `-100`. Además, solo confirma éxito si el movimiento horizontal estimado
-antes del fundido indica avance hacia la derecha (la sala nueva entra por la
-derecha y la anterior sale por la izquierda); un cambio en sentido contrario o
-sin dirección confirmable también termina el intento como fracaso.
-En timeout, puntúa el desplazamiento estimado respecto al mundo a partir del
-movimiento de Hornet y de la cámara, dando más peso a subir que a avanzar a la
-derecha. El progreso se normaliza y limita entre 0 y 1. La clasificación espera
-cinco fotogramas tras el fundido; `scene_change_threshold` (por defecto, `0.25`)
-ajusta cuánto debe diferir la imagen para confirmar otra sala. Tras el reinicio
-con F8, ignora los fotogramas negros y espera cinco fotogramas visibles antes de
-reanudar la evaluación (`reset_warmup_frames`).
+fotogramas casi negros seguidos como posible transición o muerte. La odometría
+estima el desplazamiento de cámara con el movimiento común de las flores fijas;
+los landmarks se guardan en `flower_map.json` y se realinean desde el inicio
+reproducible del intento. El progreso y la altura máxima solo se actualizan con
+odometría fiable. Un detector de estados `EN_AIRE`/`SOBRE_FLOR` recompensa una
+transición de aterrizaje, no la permanencia repetida sobre una plataforma. Los
+valores iniciales son +5 por flor nueva, +5 por nuevo máximo de progreso, -2
+por retroceso, -2 por muerte, -100 por salida incorrecta, +100 por salida
+correcta y -0.01 por fotograma estable. Además, una muerte, un timeout o una
+transición ambigua conserva el progreso conseguido: añade hasta +100 según el
+progreso máximo fiable (100 por unidad de progreso, limitado a +100). Morir
+después de avanzar ya no transforma automáticamente un intento prometedor en
+fitness negativo. Una salida incorrecta mantiene la penalización grave sin
+compensación por progreso. Los parámetros ROS `death_penalty`,
+`max_progress_reward` y `max_progress_reward_cap` permiten ajustar el balance.
+
+La detección de los pasillos se configura en `vision.exit_detection` y usa las
+plantillas `templates/exit_right.png` y `templates/exit_left.png`, empaquetadas
+con el nodo de visión. `threshold` (por defecto, `0.75`) ajusta la similitud
+mínima. La clasificación combina la plantilla observada antes del fundido con
+el sentido del movimiento y una escena estable posterior; un cambio de sala
+ambiguo nunca se declara éxito.
+
+Las métricas independientes se escriben en `episode_metrics.csv`: progreso y
+altura máximos, flores distintas, aterrizajes, muertes, supervivencia, llegada
+a la salida, éxito y salidas incorrectas, correlacionadas con generación e
+individuo. El supervisor ignora los fundidos para recompensas de progreso y
+espera cinco fotogramas estables antes de clasificar una transición;
+`scene_change_threshold` (por defecto, `0.25`) ajusta la diferencia visual.
+Tras el reinicio con F8, ignora los fotogramas negros y espera cinco fotogramas
+visibles antes de reanudar la evaluación (`reset_warmup_frames`).
 
 En Linux, ejecuta `game_control` desde la misma sesión gráfica X11 que el juego,
 con `DISPLAY` y los permisos de acceso al servidor X disponibles. Wayland no está

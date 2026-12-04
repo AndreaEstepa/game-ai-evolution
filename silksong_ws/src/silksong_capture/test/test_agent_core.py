@@ -13,8 +13,10 @@ from silksong_capture.agent.observations import (
     encode_detections,
 )
 from silksong_capture.agent.episode_core import (
+    classify_terminal_outcome,
     directional_progress_delta,
     estimate_camera_shift,
+    estimate_camera_shift_with_confidence,
     failure_fitness,
     horizontal_world_delta,
     is_forward_room_transition,
@@ -26,7 +28,7 @@ from silksong_capture.agent.episode_core import (
 
 
 class ObservationTests(unittest.TestCase):
-    def test_encodes_hornet_and_nearest_flower(self):
+    def test_encodes_hornet_and_multiple_canonically_ordered_flowers(self):
         payload = json.dumps(
             {
                 "hornet": {
@@ -48,8 +50,43 @@ class ObservationTests(unittest.TestCase):
         self.assertEqual(observation[3], 1.0)
         self.assertAlmostEqual(observation[5], 20 / 320)
         self.assertAlmostEqual(observation[6], 18 / 180)
+        self.assertAlmostEqual(observation[7], 0.7)
         self.assertEqual(observation[8], 1.0)
-        self.assertEqual(observation[9], 0.7)
+        self.assertAlmostEqual(observation[9], 190 / 320)
+        self.assertAlmostEqual(observation[11], 0.8)
+        self.assertEqual(observation[12], 1.0)
+
+    def test_flower_encoding_is_independent_of_detection_order(self):
+        first = {
+            "hornet": {"center": {"x": 100, "y": 90}},
+            "flowers": [
+                {"center": {"x": 120, "y": 100}, "score": 0.7},
+                {"center": {"x": 250, "y": 80}, "score": 0.9},
+            ],
+        }
+        second = {
+            "hornet": first["hornet"],
+            "flowers": list(reversed(first["flowers"])),
+        }
+        self.assertTrue(np.array_equal(
+            encode_detections(json.dumps(first)),
+            encode_detections(json.dumps(second)),
+        ))
+
+    def test_flower_encoding_caps_slots_and_masks_padding(self):
+        flowers = [
+            {"center": {"x": 100 + index * 10, "y": 80}, "score": 0.8}
+            for index in range(5)
+        ]
+        observation = encode_detections(
+            json.dumps({"hornet": None, "flowers": flowers}),
+            max_flowers=3,
+        )
+        self.assertEqual(observation.shape, (5 + 3 * 4,))
+        self.assertTrue(np.all(observation[5 + 3 * 4:] == 0.0))
+        self.assertEqual(observation[8], 1.0)
+        self.assertEqual(observation[12], 1.0)
+        self.assertEqual(observation[16], 1.0)
 
     def test_missing_detections_have_presence_flags_off(self):
         observation = encode_detections('{"hornet":null,"flowers":[]}')
@@ -95,6 +132,17 @@ class NetworkTests(unittest.TestCase):
             np.zeros(policy.parameter_count),
             np.zeros(policy.input_size),
         ), "neutral")
+
+    def test_initialization_scales_weights_to_new_fan_in(self):
+        policy = MLPPolicy(input_size=613, hidden_size=16)
+        genome = policy.initialize_genome(np.random.default_rng(4))
+
+        self.assertEqual(genome.shape, (policy.parameter_count,))
+        hidden_bias_start = policy.hidden_size * policy.input_size
+        hidden_bias_end = hidden_bias_start + policy.hidden_size
+        self.assertTrue(np.all(genome[hidden_bias_start:hidden_bias_end] == 0.0))
+        self.assertTrue(np.all(genome[-len(policy.action_names):] == 0.0))
+        self.assertLess(np.max(np.abs(genome[:hidden_bias_start])), 0.1)
 
     def test_actions_are_limited_to_the_configured_moves(self):
         self.assertEqual(
@@ -142,6 +190,16 @@ class EvolutionTests(unittest.TestCase):
         self.assertEqual(evolution.population.shape, (4, 3))
         self.assertEqual(evolution.best_fitness, 4.0)
         self.assertTrue(all(score is None for score in evolution.fitnesses))
+
+    def test_accepts_network_initialized_population(self):
+        initial = np.zeros((3, 5))
+        evolution = GeneticAlgorithm(
+            gene_count=5,
+            population_size=3,
+            elite_count=1,
+            initial_population=initial,
+        )
+        self.assertTrue(np.array_equal(evolution.population, initial))
 
     def test_rejects_non_finite_fitness(self):
         evolution = GeneticAlgorithm(
@@ -211,6 +269,21 @@ class EpisodeTests(unittest.TestCase):
         self.assertLess(shift_x, 0)
         self.assertGreater(progress, 0)
 
+    def test_phase_camera_estimate_exposes_confidence(self):
+        previous = np.random.default_rng(12).integers(
+            0,
+            256,
+            (180, 320, 3),
+            dtype=np.uint8,
+        )
+        current = np.roll(previous, -12, axis=1)
+        shift, confidence = estimate_camera_shift_with_confidence(
+            previous,
+            current,
+        )
+        self.assertLess(shift[0], 0.0)
+        self.assertGreater(confidence, 0.0)
+
     def test_scene_change_compares_stable_room_appearance(self):
         first_scene = np.zeros((180, 320, 3), dtype=np.uint8)
         same_scene = first_scene.copy()
@@ -255,6 +328,28 @@ class EpisodeTests(unittest.TestCase):
 
         self.assertGreater(rightward_motion, 0)
         self.assertLess(leftward_motion, 0)
+
+    def test_terminal_classification_requires_passage_and_matching_direction(self):
+        self.assertEqual(
+            classify_terminal_outcome(True, "right", 10.0),
+            "success",
+        )
+        self.assertEqual(
+            classify_terminal_outcome(True, "left", -10.0),
+            "wrong_exit",
+        )
+        self.assertEqual(
+            classify_terminal_outcome(True, None, 10.0),
+            "unknown",
+        )
+        self.assertEqual(
+            classify_terminal_outcome(True, "right", -10.0),
+            "unknown",
+        )
+        self.assertEqual(
+            classify_terminal_outcome(False, "left", -10.0),
+            "death",
+        )
 
     def test_failure_fitness_is_worse_than_timeout_and_success(self):
         self.assertLess(failure_fitness(), timeout_fitness(0.0, 60, 60))

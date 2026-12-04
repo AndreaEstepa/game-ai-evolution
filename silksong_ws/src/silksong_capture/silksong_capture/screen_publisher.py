@@ -37,6 +37,10 @@ COMBINED_FLOWER_TEMPLATE_PATHS = {
     "edges": TEMPLATES_DIR / "flowerBin.png",
     "red": TEMPLATES_DIR / "flowerRed.png",
 }
+EXIT_TEMPLATE_PATHS = {
+    "right": TEMPLATES_DIR / "exit_right.png",
+    "left": TEMPLATES_DIR / "exit_left.png",
+}
 
 
 def load_template(path):
@@ -220,6 +224,7 @@ class ScreenPublisher(Node):
         if self.fps_limit <= 0:
             raise ValueError("fps_limit debe ser mayor que 0")
         self.previous_center = None
+        self.frame_seq = 0
         self._load_detection_config()
         self._load_templates()
         self.timer = self.create_timer(1.0 / float(self.fps_limit), self.publish_vision)
@@ -248,6 +253,9 @@ class ScreenPublisher(Node):
         self.combined_min_score = float(
             vision.get("combined_flower_min_score", 0.5)
         )
+        exit_config = vision.get("exit_detection", {})
+        self.exit_detection_enabled = bool(exit_config.get("enabled", False))
+        self.exit_threshold = float(exit_config.get("threshold", 0.75))
 
         if self.hornet_search_mode not in HORNET_TEMPLATE_PATHS:
             raise ValueError(
@@ -263,6 +271,8 @@ class ScreenPublisher(Node):
             raise ValueError(
                 f"Modo de flores no valido: {self.flower_search_mode}"
             )
+        if not 0.0 <= self.exit_threshold <= 1.0:
+            raise ValueError("exit_detection.threshold debe estar entre 0 y 1")
 
     def _load_templates(self):
         self.hornet_templates = {}
@@ -295,6 +305,24 @@ class ScreenPublisher(Node):
                     self.region,
                     self.vision_config,
                 )
+        self.exit_templates = {}
+        if self.exit_detection_enabled:
+            for exit_type, path in EXIT_TEMPLATE_PATHS.items():
+                if path.is_file():
+                    self.exit_templates[exit_type] = resize_template(
+                        load_template(path),
+                        self.region,
+                        self.vision_config,
+                    )
+                else:
+                    self.get_logger().warning(
+                        f"Plantilla de salida {exit_type} no encontrada: {path}"
+                    )
+            if not self.exit_templates:
+                self.get_logger().warning(
+                    "Detección de salidas desactivada: no hay plantillas cargadas."
+                )
+                self.exit_detection_enabled = False
 
     def publish_vision(self):
         region = {
@@ -308,9 +336,12 @@ class ScreenPublisher(Node):
         frame = np.array(screenshot)
         frame = cv2.cvtColor(frame, cv2.COLOR_BGRA2BGR)
         processed_screen = reduce_resolution(frame, self.vision_config)
+        frame_stamp = self.get_clock().now()
+        frame_seq = self.frame_seq
+        self.frame_seq += 1
 
         screen_msg = self.bridge.cv2_to_imgmsg(processed_screen, encoding="bgr8")
-        screen_msg.header.stamp = self.get_clock().now().to_msg()
+        screen_msg.header.stamp = frame_stamp.to_msg()
         screen_msg.header.frame_id = "game_screen"
         self.screen_publisher.publish(screen_msg)
 
@@ -318,7 +349,7 @@ class ScreenPublisher(Node):
         processed = reduce_resolution(frame, self.vision_config)
 
         binary_msg = self.bridge.cv2_to_imgmsg(binary, encoding="mono8")
-        binary_msg.header.stamp = self.get_clock().now().to_msg()
+        binary_msg.header.stamp = frame_stamp.to_msg()
         binary_msg.header.frame_id = "screen_binary"
         self.binary_publisher.publish(binary_msg)
 
@@ -328,7 +359,7 @@ class ScreenPublisher(Node):
         red_mask = cv2.bitwise_or(red_mask, edges)
 
         red_msg = self.bridge.cv2_to_imgmsg(red_mask, encoding="mono8")
-        red_msg.header.stamp = self.get_clock().now().to_msg()
+        red_msg.header.stamp = frame_stamp.to_msg()
         red_msg.header.frame_id = "screen_red_mask"
         self.publisher_.publish(red_msg)
 
@@ -441,6 +472,8 @@ class ScreenPublisher(Node):
             }
 
         detections = {
+            "frame_seq": frame_seq,
+            "stamp_ns": frame_stamp.nanoseconds,
             "hornet": hornet_data,
             "flowers": [
                 {
@@ -456,10 +489,34 @@ class ScreenPublisher(Node):
                 }
                 for x, y, width, height, score in flower_matches
             ],
+            "exit": self._detect_exit(processed),
         }
         detections_msg = String()
         detections_msg.data = json.dumps(detections, ensure_ascii=False)
         self.detections_publisher_.publish(detections_msg)
+
+    def _detect_exit(self, image):
+        if not self.exit_detection_enabled or not self.exit_templates:
+            return None
+        matches = []
+        for exit_type, template in self.exit_templates.items():
+            candidates = match_template(image, template, self.exit_threshold)
+            if candidates:
+                x, y, width, height, score = max(
+                    candidates, key=lambda match: match[4]
+                )
+                matches.append((score, exit_type, x, y, width, height))
+        if not matches:
+            return None
+        score, exit_type, x, y, width, height = max(matches)
+        return {
+            "type": exit_type,
+            "score": round(float(score), 6),
+            "center": {
+                "x": int(round(x + width / 2.0)),
+                "y": int(round(y + height / 2.0)),
+            },
+        }
 
 
 def main(args=None):
