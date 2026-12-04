@@ -50,3 +50,7 @@ silksong_ws/best_policy.archive-*.json
 
 # Steam user ID environment file
 .steamuid
+
+# IDEs and virtual environments
+.idea/
+.venv/
