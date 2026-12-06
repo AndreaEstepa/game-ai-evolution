@@ -1,13 +1,18 @@
 #!/bin/sh
+set -e
 
-if [ ! -f "./.steamuid" ]; then
-    printf 'error: no Steam user ID file found\n' >&2
-    exit 1
+if [ "${USE_WINE:-}" -eq 1 ]; then
+    WINEPREFIX="${WINEPREFIX:-"${HOME}/.wine"}"
+    SILKSONG_DEFAULT="default"
+    SILKSONG_CONFIG_DIR="${WINEPREFIX}/drive_c/users/${USER}/AppData/LocalLow/Team Cherry/Hollow Knight Silksong/${SILKSONG_DEFAULT}"
+else
+    if [ ! -f "./.steamuid" ]; then
+        printf 'error: no Steam user ID file found\n' >&2
+        exit 1
+    fi
+    IFS= read -r STEAM_USER_ID < "./.steamuid"
+    SILKSONG_CONFIG_DIR="${HOME}/.config/unity3d/Team Cherry/Hollow Knight Silksong/${STEAM_USER_ID}"
 fi
-
-IFS= read -r STEAM_USER_ID < "./.steamuid"
-
-SILKSONG_CONFIG_DIR="${HOME}/.config/unity3d/Team Cherry/Hollow Knight Silksong/${STEAM_USER_ID}"
 
 mkdir -p "${SILKSONG_CONFIG_DIR}"
 cp -r -t "${SILKSONG_CONFIG_DIR}" \
