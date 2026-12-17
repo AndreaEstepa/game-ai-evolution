@@ -85,7 +85,15 @@ trap 'handle_signal 15' TERM
 setsid ros2 run silksong_capture screen_publisher &
 pids+=("$!")
 
+setsid ros2 run silksong_capture evolutionary_agent &
+pids+=("$!")
+
 setsid ros2 run silksong_capture game_control --ros-args -p reset_keys:=[f8] &
+pids+=("$!")
+
+sleep 0.5
+
+setsid ros2 run silksong_capture episode_manager &
 pids+=("$!")
 
 if wait -n "${pids[@]}"; then
