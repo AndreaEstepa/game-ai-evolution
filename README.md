@@ -57,5 +57,11 @@ state, and needed configurations to make everything work.
 3. Start Cogfly and import the profile found in `resources/cogfly/profile.r2z`.
 4. In the modloader, start Silksong from the imported profile.
 5. Once in the game, select the second profile and wait for it to start.
-6. Run `xhost +local: && docker compose up` to start the ROS 2 environment and
-   wait for the magic to happen.
+6. Adjust `./silksong_ws/config.json` if needed for your monitor index and
+   capture region (it is bind-mounted read-only into the container).
+7. Run `xhost +local: && docker compose up` to start the ROS 2 perception and
+   actuation nodes (`screen_publisher` and `game_control`, without the model).
+   Vision topics (`/vision/screen`, `/vision/binary`, `/vision/red_mask`,
+   `/vision/detections`) are published on the host network, and actions sent to
+   `/agent/action` (plus resets on `/agent/reset_episode`) are injected as X11
+   keyboard events via `pynput`.

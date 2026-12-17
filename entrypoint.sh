@@ -1,31 +1,98 @@
 #!/usr/bin/env bash
-set -e
+set -eo pipefail
 
-source /opt/ros/lyrical/setup.bash
+source /opt/ros/jazzy/setup.bash
 cd /workspace/project
+source /workspace/project/install/setup.bash
+set -u
 
-colcon build --packages-select silksong_capture
-source install/setup.bash
+if [[ -n "${XAUTHORITY:-}" && ! -s "${XAUTHORITY}" ]]; then
+    unset XAUTHORITY
+fi
 
 if (($#)); then
     exec "$@"
 fi
 
-ros2 run silksong_capture screen_publisher &
-publisher_pid=$!
+pids=()
+cleaned_up=0
 
-ros2 run silksong_capture evolutionary_agent &
-agent_pid=$!
-
-cleanup() {
-    kill "${publisher_pid}" "${agent_pid}" 2>/dev/null || true
-    wait "${publisher_pid}" "${agent_pid}" 2>/dev/null || true
+is_running() {
+    local pid=$1
+    local stat
+    if ! kill -0 "${pid}" 2>/dev/null; then
+        return 1
+    fi
+    if [[ -d /proc ]]; then
+        { read -r stat < "/proc/${pid}/stat"; } 2>/dev/null || return 1
+        stat=${stat##*)}
+        if [[ "${stat}" == " Z "* ]]; then
+            return 1
+        fi
+    fi
+    return 0
 }
-trap cleanup EXIT INT TERM
 
-if wait -n "${publisher_pid}" "${agent_pid}"; then
+stop_nodes() {
+    if ((cleaned_up)); then
+        return
+    fi
+    cleaned_up=1
+
+    if ((${#pids[@]} == 0)); then
+        return
+    fi
+
+    local pid
+    for pid in "${pids[@]}"; do
+        kill -TERM -- -"${pid}" 2>/dev/null || kill -TERM "${pid}" 2>/dev/null || true
+    done
+
+    local deadline=$((SECONDS + 8))
+    while ((SECONDS < deadline)); do
+        local alive=0
+        for pid in "${pids[@]}"; do
+            if is_running "${pid}"; then
+                alive=1
+                break
+            fi
+        done
+        if ((!alive)); then
+            break
+        fi
+        sleep 0.1
+    done
+
+    for pid in "${pids[@]}"; do
+        if is_running "${pid}" || kill -0 -- -"${pid}" 2>/dev/null; then
+            kill -KILL -- -"${pid}" 2>/dev/null || kill -KILL "${pid}" 2>/dev/null || true
+        fi
+    done
+
+    wait "${pids[@]}" 2>/dev/null || true
+}
+
+handle_signal() {
+    local signum=$1
+    stop_nodes
+    exit $((128 + signum))
+}
+
+trap stop_nodes EXIT
+trap 'handle_signal 2' INT
+trap 'handle_signal 15' TERM
+
+setsid ros2 run silksong_capture screen_publisher &
+pids+=("$!")
+
+setsid ros2 run silksong_capture game_control --ros-args -p reset_keys:=[f8] &
+pids+=("$!")
+
+if wait -n "${pids[@]}"; then
     status=0
 else
     status=$?
 fi
+
+stop_nodes
 exit "${status}"
