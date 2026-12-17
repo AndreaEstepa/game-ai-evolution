@@ -59,5 +59,5 @@ state, and needed configurations to make everything work.
 5. Once in the game, select the second profile and wait for it to start.
 6. Adjust `./silksong_ws/config.json` if needed for your monitor index and
    capture region (it is bind-mounted read-only into the container).
-7. Run `xhost +local: && docker compose up` (use `--build` after updates) and
-   keep the Silksong window focused so X11 keyboard inputs reach Hornet.
+7. Run `xhost +local: && docker compose run --build --rm ubuntu` and keep the
+   Silksong window focused so X11 keyboard inputs reach Hornet.
