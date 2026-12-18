@@ -1,7 +1,7 @@
 #!/bin/sh
 set -e
 
-if [ "${USE_WINE:-}" -eq 1 ]; then
+if [ "${USE_WINE:-0}" -eq 1 ]; then
     WINEPREFIX="${WINEPREFIX:-"${HOME}/.wine"}"
     SILKSONG_DEFAULT="default"
     SILKSONG_CONFIG_DIR="${WINEPREFIX}/drive_c/users/${USER}/AppData/LocalLow/Team Cherry/Hollow Knight Silksong/${SILKSONG_DEFAULT}"
